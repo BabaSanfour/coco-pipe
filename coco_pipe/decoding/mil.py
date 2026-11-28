@@ -2,11 +2,9 @@
 Multiple-Instance Learning Estimators
 =====================================
 
-Scikit-learn compatible bag-level classifiers backed by ``torchmil``.
-Instances (e.g. windows or epochs) are grouped into variable-length bags via
-the ``groups`` metadata parameter, pooled with attention, and scored once per
-bag while exposing per-instance attention weights through
-:meth:`ABMILClassifier.get_artifact_metadata`.
+A scikit-learn classifier for bags of instances (e.g. the windows of one
+recording or subject): attention pooling from ``torchmil``, trained with
+``skorch``. Bags are given by the ``groups`` metadata parameter.
 """
 
 from __future__ import annotations
@@ -15,60 +13,158 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import torch
 from sklearn.base import BaseEstimator, ClassifierMixin
-from sklearn.metrics import roc_auc_score
-from sklearn.model_selection import train_test_split
 from sklearn.utils.validation import check_is_fitted
-
-from coco_pipe.utils import import_optional_dependency
+from skorch import NeuralNetBinaryClassifier
+from skorch.callbacks import EarlyStopping
+from skorch.dataset import ValidSplit
+from torch.utils.data import default_collate
+from torchmil.models import ABMIL
 
 __all__ = ["ABMILClassifier"]
 
 
-class ABMILClassifier(ClassifierMixin, BaseEstimator):
-    """Attention-Based Multiple Instance Learning classifier backed by ``torchmil``.
+def _bag_rows(groups: np.ndarray) -> tuple[np.ndarray, list[np.ndarray]]:
+    """Bag IDs in order of first appearance and the rows of each bag."""
+    codes, bag_ids = pd.factorize(groups)
+    order = np.argsort(codes, kind="stable")
+    return np.asarray(bag_ids), np.split(order, np.cumsum(np.bincount(codes))[:-1])
 
-    Wraps :class:`torchmil.models.ABMIL` (Ilse et al., 2018) as a scikit-learn
-    binary classifier that operates on 2D instance features grouped by bag ID
-    (passed via ``groups``). Preprocessing such as scaling or per-block PCA
-    runs upstream in :class:`~coco_pipe.decoding.Experiment`'s fold-local
-    pipeline before instances reach this estimator.
+
+def _padded(X: np.ndarray, rows: list[np.ndarray]) -> dict[str, np.ndarray]:
+    """Bags zero-padded to the longest one, with a mask of their instances."""
+    length = max(len(r) for r in rows)
+    x = np.zeros((len(rows), length, X.shape[1]), dtype=np.float32)
+    mask = np.zeros((len(rows), length), dtype=bool)
+    for i, r in enumerate(rows):
+        x[i, : len(r)] = X[r]
+        mask[i, : len(r)] = True
+    return {"x": x, "mask": mask}
+
+
+class _SubsampleCollate:
+    """Batch bags, keeping at most ``max_instances`` random instances of each."""
+
+    def __init__(self, max_instances: int | None, seed: int) -> None:
+        self.max_instances = max_instances
+        self.rng = np.random.default_rng(seed)
+
+    def __call__(self, batch: list) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
+        Xb, yb = default_collate(batch)
+        bags = []
+        for x, mask in zip(Xb["x"], Xb["mask"], strict=True):
+            keep = np.flatnonzero(mask.numpy())
+            if self.max_instances is not None and len(keep) > self.max_instances:
+                keep = self.rng.choice(keep, size=self.max_instances, replace=False)
+            bags.append(x[torch.from_numpy(keep)])
+        lengths = torch.tensor([len(b) for b in bags])
+        x = torch.nn.utils.rnn.pad_sequence(bags, batch_first=True)
+        mask = torch.arange(x.shape[1])[None, :] < lengths[:, None]
+        return {"x": x, "mask": mask}, yb
+
+
+class _ABMILModule(torch.nn.Module):
+    """:class:`torchmil.models.ABMIL` after an optional instance projection."""
+
+    def __init__(
+        self,
+        n_features: int,
+        att_dim: int,
+        att_act: str,
+        gated: bool,
+        hidden_dim: int | None,
+        dropout: float,
+    ) -> None:
+        super().__init__()
+        feat_ext = (
+            torch.nn.Sequential(
+                torch.nn.Linear(n_features, hidden_dim),
+                torch.nn.ReLU(),
+                torch.nn.Dropout(dropout),
+            )
+            if hidden_dim is not None
+            else torch.nn.Identity()
+        )
+        self.abmil = ABMIL(
+            in_shape=(n_features,),
+            att_dim=att_dim,
+            att_act=att_act,
+            gated=gated,
+            feat_ext=feat_ext,
+        )
+
+    def forward(self, x: torch.Tensor, mask: torch.Tensor, return_att: bool = False):
+        return self.abmil(x, mask=mask, return_att=return_att)
+
+
+class ABMILClassifier(ClassifierMixin, BaseEstimator):
+    """Attention-based multiple-instance learning (ABMIL) binary classifier.
+
+    Each bag (the instances sharing a ``groups`` value) gets one score: its
+    instances are projected, weighted by (gated) attention [1]_ and pooled. The
+    network is :class:`torchmil.models.ABMIL`, trained with skorch on AdamW and a
+    class-weighted logistic loss. Instances are 2D rows; scaling or PCA runs
+    upstream, e.g. in :class:`~coco_pipe.decoding.Experiment`'s fold-local
+    pipeline.
 
     Parameters
     ----------
     att_dim : int, default=64
         Hidden dimension of the attention network.
-    att_act : str, default="tanh"
-        Activation inside the attention layer (``"tanh"``, ``"relu"``, or ``"gelu"``).
+    att_act : {"tanh", "relu", "gelu"}, default="tanh"
+        Activation inside the attention network.
     gated : bool, default=True
-        Use Ilse et al.'s gated attention mechanism (``tanh * sigmoid``).
+        Use gated attention (``tanh * sigmoid``) [1]_.
     hidden_dim : int or None, default=64
-        Width of the optional instance projection MLP
-        (``Linear -> ReLU -> Dropout``) passed as ``feat_ext`` to ``ABMIL``.
-        When ``None``, uses ``nn.Identity()``.
+        Width of the instance projection (``Linear -> ReLU -> Dropout``);
+        ``None`` uses the instances as they are.
     dropout : float, default=0.25
-        Dropout probability inside the instance projection MLP.
+        Dropout of the instance projection.
     max_instances : int or None, default=128
-        Maximum instances sampled per bag per training step (``None`` keeps all).
+        Instances drawn at random from each bag per training batch (``None``
+        keeps all). Validation and prediction use every instance.
     max_epochs : int, default=200
-        Maximum training epochs per restart.
+        Maximum training epochs.
     patience : int, default=20
-        Early-stopping patience on bag-level validation ROC-AUC.
+        Epochs without a lower validation loss before training stops; the best
+        epoch's weights are kept.
     batch_size : int, default=32
-        Number of bags per optimizer step.
+        Bags per optimizer step.
     lr : float, default=1e-3
-        Learning rate for ``AdamW``.
+        AdamW learning rate.
     weight_decay : float, default=1e-2
-        Weight decay for ``AdamW``.
+        AdamW weight decay.
     val_fraction : float, default=0.2
-        Fraction of training bags held out for early stopping (``0.0`` disables
-        validation splitting and trains for ``max_epochs``).
+        Fraction of training bags held out (stratified) for early stopping.
+        ``0.0``, or too few bags of a class, trains for ``max_epochs``.
     n_restarts : int, default=1
-        Number of independent random initializations averaged at prediction time.
-    device : str, default="cpu"
-        Torch device (``"cpu"``, ``"cuda"``, or ``"auto"``).
+        Networks trained from different seeds whose probabilities are averaged
+        (an addition to [1]_ that lowers seed variance on small samples).
+    device : {"cpu", "cuda", "auto"}, default="cpu"
+        Torch device; ``"auto"`` uses CUDA when available.
     random_state : int or None, default=0
-        Base random seed; restart *r* uses ``(random_state or 0) + r``.
+        Seed of restart 0; restart ``r`` uses ``random_state + r``.
+
+    Attributes
+    ----------
+    nets_ : list of skorch.NeuralNetBinaryClassifier
+        The fitted networks, one per restart.
+    classes_ : ndarray of shape (2,)
+        Class labels; ``classes_[1]`` is the positive class.
+    last_attention_ : ndarray of shape (n_instances,) or None
+        Attention weights of the last :meth:`predict_proba` call (summing to 1
+        within each bag, averaged over restarts).
+
+    Notes
+    -----
+    All bags are zero-padded to the longest one in memory, so one very long
+    bag costs memory for every bag.
+
+    References
+    ----------
+    .. [1] Ilse, M., Tomczak, J. M., & Welling, M. (2018). Attention-based deep
+       multiple instance learning. ICML.
     """
 
     def __init__(
@@ -106,7 +202,7 @@ class ABMILClassifier(ClassifierMixin, BaseEstimator):
         self.random_state = random_state
 
     def get_metadata_routing(self):
-        """Request bag-level ``groups`` on fit, predict, and predict_proba."""
+        """Request bag IDs (``groups``) on fit, predict and predict_proba."""
         requests = super().get_metadata_routing()
         requests.fit.add_auto_request("groups")
         requests.predict.add_auto_request("groups")
@@ -114,279 +210,165 @@ class ABMILClassifier(ClassifierMixin, BaseEstimator):
         return requests
 
     @staticmethod
-    def _load_torchmil() -> tuple[Any, Any]:
-        torch = import_optional_dependency(
-            lambda: __import__("torch"),
-            feature="ABMILClassifier",
-            dependency="torch",
-            install_hint="pip install coco-pipe[mil]",
-        )
-        torchmil_models = import_optional_dependency(
-            lambda: __import__("torchmil.models", fromlist=["ABMIL"]),
-            feature="ABMILClassifier",
-            dependency="torchmil",
-            install_hint="pip install coco-pipe[mil]",
-        )
-        return torch, torchmil_models.ABMIL
-
-    @staticmethod
-    def _pad_bags(
-        torch: Any,
-        bags: dict[Any, Any],
-        bag_ids: Any,
-        device: Any,
-        rng: np.random.Generator | None = None,
-        max_instances: int | None = None,
-    ) -> tuple[Any, Any]:
-        tensors = []
-        for bag_id in bag_ids:
-            bag = bags[bag_id]
-            if rng is not None and max_instances and len(bag) > max_instances:
-                choice = rng.choice(len(bag), size=max_instances, replace=False)
-                bag = bag[torch.from_numpy(choice)]
-            tensors.append(bag)
-        lengths = torch.tensor([len(t) for t in tensors], dtype=torch.long)
-        padded = torch.nn.utils.rnn.pad_sequence(tensors, batch_first=True).to(device)
-        mask = (torch.arange(padded.shape[1])[None, :] < lengths[:, None]).to(device)
-        return padded, mask
-
-    def fit(self, X: Any, y: Any, groups: Any = None) -> ABMILClassifier:
-        """Fit ``n_restarts`` ABMIL models on bags defined by *groups*.
-
-        Parameters
-        ----------
-        X : array-like of shape (n_instances, n_features)
-            Instance-level feature matrix.
-        y : array-like of shape (n_instances,)
-            Binary target labels (constant within each bag).
-        groups : array-like of shape (n_instances,)
-            Bag identifier for each instance row (e.g., subject ID).
-
-        Returns
-        -------
-        self : ABMILClassifier
-            Fitted estimator.
-        """
+    def _check_bags(X: Any, groups: Any) -> tuple[np.ndarray, np.ndarray]:
         if groups is None:
             raise ValueError("ABMILClassifier requires bag identifiers via groups=.")
         X_arr = np.asarray(X, dtype=np.float32)
         if X_arr.ndim != 2:
             raise ValueError(f"Expected 2D instance features, got shape {X_arr.shape}.")
-        y_arr = np.asarray(y)
         group_arr = np.asarray(groups)
         if len(group_arr) != len(X_arr):
             raise ValueError(
                 f"groups length ({len(group_arr)}) must match X ({len(X_arr)})."
             )
+        return X_arr, group_arr
 
+    def fit(self, X: Any, y: Any, groups: Any = None) -> ABMILClassifier:
+        """Fit ``n_restarts`` networks on the bags given by *groups*.
+
+        Parameters
+        ----------
+        X : array-like of shape (n_instances, n_features)
+            Instance features.
+        y : array-like of shape (n_instances,)
+            Binary labels, constant within each bag.
+        groups : array-like of shape (n_instances,)
+            Bag ID of each instance.
+
+        Returns
+        -------
+        self : ABMILClassifier
+            The fitted estimator.
+
+        Raises
+        ------
+        ValueError
+            If *groups* is missing or misaligned, *X* is not 2D, *y* is not
+            binary, or a bag holds two labels.
+        """
+        X_arr, group_arr = self._check_bags(X, groups)
+        y_arr = np.asarray(y)
         classes = np.unique(y_arr)
         if len(classes) != 2:
             raise ValueError(
                 "ABMILClassifier requires binary targets; "
                 f"got classes {classes.tolist()}."
             )
-        y_bin = (y_arr == classes[1]).astype(int)
-
-        row_series = pd.Series(np.arange(len(group_arr)))
-        bag_rows = row_series.groupby(group_arr, sort=False).apply(np.asarray)
-        y_by_bag = pd.Series(y_bin).groupby(group_arr, sort=False)
-        if (y_by_bag.nunique() > 1).any():
+        _, rows = _bag_rows(group_arr)
+        bag_labels = [np.unique(y_arr[r]) for r in rows]
+        if any(len(labels) > 1 for labels in bag_labels):
             raise ValueError("Target labels must be constant within each bag (group).")
-        y_bag = y_by_bag.first()
-        bag_ids = np.asarray(y_bag.index)
+        y_bag = np.array([lab[0] == classes[1] for lab in bag_labels], np.float32)
+        bags = _padded(X_arr, rows)
 
-        torch, abmil_cls = self._load_torchmil()
-        device = torch.device(
-            "cuda"
-            if self.device == "auto" and torch.cuda.is_available()
-            else ("cpu" if self.device == "auto" else self.device)
+        device = self.device
+        if device == "auto":
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+        pos_share = float(y_bag.mean())
+        n_val = round(len(y_bag) * self.val_fraction)
+        use_val = (
+            n_val >= 2
+            and len(y_bag) - n_val >= 2
+            and min(y_bag.sum(), len(y_bag) - y_bag.sum()) >= 2
         )
-        bags = {bag_id: torch.from_numpy(X_arr[bag_rows[bag_id]]) for bag_id in bag_ids}
-        n_features = X_arr.shape[1]
         base_seed = 0 if self.random_state is None else int(self.random_state)
 
-        models = []
+        self.nets_ = []
         for restart in range(self.n_restarts):
             seed = base_seed + restart
             torch.manual_seed(seed)
-            rng = np.random.default_rng(seed)
-
-            y_counts = y_bag.value_counts()
-            n_val = round(len(bag_ids) * self.val_fraction)
-            use_val = (
-                0.0 < self.val_fraction < 1.0
-                and n_val >= 2
-                and len(bag_ids) - n_val >= 2
-                and int(y_counts.min()) >= 2
+            net = NeuralNetBinaryClassifier(
+                _ABMILModule,
+                module__n_features=X_arr.shape[1],
+                module__att_dim=self.att_dim,
+                module__att_act=self.att_act,
+                module__gated=self.gated,
+                module__hidden_dim=self.hidden_dim,
+                module__dropout=self.dropout,
+                criterion=torch.nn.BCEWithLogitsLoss,
+                criterion__pos_weight=torch.tensor((1.0 - pos_share) / pos_share),
+                optimizer=torch.optim.AdamW,
+                optimizer__weight_decay=self.weight_decay,
+                lr=self.lr,
+                batch_size=self.batch_size,
+                max_epochs=self.max_epochs,
+                train_split=(
+                    ValidSplit(self.val_fraction, stratified=True, random_state=seed)
+                    if use_val
+                    else None
+                ),
+                callbacks=(
+                    [EarlyStopping(patience=self.patience, load_best=True)]
+                    if use_val
+                    else None
+                ),
+                iterator_train__shuffle=True,
+                iterator_train__collate_fn=_SubsampleCollate(self.max_instances, seed),
+                device=device,
+                verbose=0,
             )
-            if use_val:
-                fit_ids, val_ids = train_test_split(
-                    bag_ids,
-                    test_size=self.val_fraction,
-                    stratify=y_bag.loc[bag_ids],
-                    random_state=seed,
-                )
-            else:
-                fit_ids, val_ids = bag_ids, None
+            self.nets_.append(net.fit(bags, y_bag))
 
-            y_fit = torch.tensor(
-                y_bag.loc[fit_ids].to_numpy(dtype=np.float32), device=device
-            )
-            pos_share = float(y_fit.mean().item())
-            criterion = (
-                torch.nn.BCEWithLogitsLoss(
-                    pos_weight=torch.tensor(
-                        (1.0 - pos_share) / pos_share, device=device
-                    )
-                )
-                if 0.0 < pos_share < 1.0
-                else torch.nn.BCEWithLogitsLoss()
-            )
-            feat_ext = (
-                torch.nn.Sequential(
-                    torch.nn.Linear(n_features, self.hidden_dim),
-                    torch.nn.ReLU(),
-                    torch.nn.Dropout(self.dropout),
-                )
-                if self.hidden_dim is not None
-                else torch.nn.Identity()
-            )
-            model = abmil_cls(
-                in_shape=(n_features,),
-                att_dim=self.att_dim,
-                att_act=self.att_act,
-                gated=self.gated,
-                feat_ext=feat_ext,
-                criterion=criterion,
-            ).to(device)
-            optimizer = torch.optim.AdamW(
-                model.parameters(), lr=self.lr, weight_decay=self.weight_decay
-            )
-
-            y_val_tensor = (
-                torch.tensor(
-                    y_bag.loc[val_ids].to_numpy(dtype=np.float32), device=device
-                )
-                if val_ids is not None
-                else None
-            )
-            best_score = (-np.inf, -np.inf)
-            best_state: dict[str, Any] | None = None
-            waited = 0
-            for _ in range(self.max_epochs):
-                model.train()
-                order = rng.permutation(len(fit_ids))
-                for start in range(0, len(fit_ids), self.batch_size):
-                    batch_idx = order[start : start + self.batch_size]
-                    x_batch, mask_batch = self._pad_bags(
-                        torch,
-                        bags,
-                        fit_ids[batch_idx],
-                        device,
-                        rng=rng,
-                        max_instances=self.max_instances,
-                    )
-                    optimizer.zero_grad()
-                    _, loss_dict = model.compute_loss(
-                        y_fit[batch_idx], x_batch, mask=mask_batch
-                    )
-                    sum(loss_dict.values()).backward()
-                    optimizer.step()
-
-                if val_ids is not None:
-                    model.eval()
-                    with torch.no_grad():
-                        x_val, mask_val = self._pad_bags(torch, bags, val_ids, device)
-                        val_logits, val_loss_dict = model.compute_loss(
-                            y_val_tensor, x_val, mask=mask_val
-                        )
-                        val_loss = float(sum(val_loss_dict.values()).item())
-                        val_scores = val_logits.detach().cpu().numpy()
-                    y_val = y_bag.loc[val_ids].to_numpy()
-                    auc = (
-                        float(roc_auc_score(y_val, val_scores))
-                        if len(np.unique(y_val)) == 2
-                        else 0.0
-                    )
-                    score = (auc, -val_loss)
-                    if score > best_score:
-                        best_score, waited = score, 0
-                        best_state = {
-                            k: v.detach().cpu().clone()
-                            for k, v in model.state_dict().items()
-                        }
-                    else:
-                        waited += 1
-                        if waited >= self.patience:
-                            break
-
-            if best_state is not None:
-                model.load_state_dict(best_state)
-            model.eval()
-            models.append(model)
-
-        self.models_ = models
-        self.device_ = device
         self.classes_ = classes
-        self.n_features_in_ = n_features
-        self.last_attention_: np.ndarray | None = None
+        self.n_features_in_ = X_arr.shape[1]
+        self.last_attention_ = None
         return self
 
     def predict_proba(self, X: Any, groups: Any = None) -> np.ndarray:
-        """Predict bag-level class probabilities mapped back to each instance row.
+        """Probabilities of each instance's bag, one row per instance.
 
-        Also records normalized per-instance attention weights (summing to 1
-        within each bag) in :attr:`last_attention_`.
+        Also stores each instance's attention weight in :attr:`last_attention_`.
+
+        Parameters
+        ----------
+        X : array-like of shape (n_instances, n_features)
+            Instance features.
+        groups : array-like of shape (n_instances,)
+            Bag ID of each instance.
+
+        Returns
+        -------
+        proba : ndarray of shape (n_instances, 2)
+            Class probabilities, averaged over restarts.
         """
-        check_is_fitted(self, ["models_", "classes_"])
-        if groups is None:
-            raise ValueError("ABMILClassifier requires bag identifiers via groups=.")
-        X_arr = np.asarray(X, dtype=np.float32)
-        group_arr = np.asarray(groups)
-        if len(group_arr) != len(X_arr):
+        check_is_fitted(self, "nets_")
+        X_arr, group_arr = self._check_bags(X, groups)
+        if X_arr.shape[1] != self.n_features_in_:
             raise ValueError(
-                f"groups length ({len(group_arr)}) must match X ({len(X_arr)})."
+                f"X has {X_arr.shape[1]} features; the model was fit on "
+                f"{self.n_features_in_}."
             )
+        _, rows = _bag_rows(group_arr)
+        bags = _padded(X_arr, rows)
 
-        torch, _ = self._load_torchmil()
-        bag_rows = (
-            pd.Series(np.arange(len(group_arr)))
-            .groupby(group_arr, sort=False)
-            .apply(np.asarray)
-        )
-        order = list(bag_rows.index)
-        bags = {bag_id: torch.from_numpy(X_arr[bag_rows[bag_id]]) for bag_id in order}
-        x_pad, mask = self._pad_bags(torch, bags, order, self.device_)
+        bag_proba = np.zeros(len(rows))
+        attention = np.zeros(bags["mask"].shape)
+        for net in self.nets_:
+            module = net.module_.eval()
+            with torch.no_grad():
+                for start in range(0, len(rows), self.batch_size):
+                    part = slice(start, start + self.batch_size)
+                    x = torch.from_numpy(bags["x"][part]).to(net.device)
+                    mask = torch.from_numpy(bags["mask"][part]).to(net.device)
+                    logits, raw = module(x, mask, return_att=True)
+                    weights = torch.softmax(raw.masked_fill(~mask, -torch.inf), dim=1)
+                    bag_proba[part] += torch.sigmoid(logits).cpu().numpy()
+                    attention[part] += weights.cpu().numpy()
+        bag_proba /= len(self.nets_)
+        attention /= len(self.nets_)
 
-        bag_probs = []
-        bag_atts: list[list[np.ndarray]] = []
-        with torch.no_grad():
-            for model in self.models_:
-                logits, raw_att = model(x_pad, mask=mask, return_att=True)
-                bag_probs.append(torch.sigmoid(logits).detach().cpu().numpy())
-                att_per_bag = []
-                for i in range(len(order)):
-                    bag_len = int(mask[i].sum().item())
-                    weights = torch.softmax(raw_att[i, :bag_len], dim=0)
-                    att_per_bag.append(weights.detach().cpu().numpy())
-                bag_atts.append(att_per_bag)
-
-        mean_prob = np.mean(bag_probs, axis=0)
-        p1 = np.empty(len(X_arr), dtype=float)
-        attn_out = np.empty(len(X_arr), dtype=float)
-        for i, bag_id in enumerate(order):
-            idx = bag_rows[bag_id]
-            p1[idx] = mean_prob[i]
-            attn_out[idx] = np.mean([att[i] for att in bag_atts], axis=0)
-
-        self.last_attention_ = attn_out
+        p1 = np.empty(len(X_arr))
+        self.last_attention_ = np.empty(len(X_arr))
+        for i, r in enumerate(rows):
+            p1[r] = bag_proba[i]
+            self.last_attention_[r] = attention[i, : len(r)]
         return np.column_stack([1.0 - p1, p1])
 
     def predict(self, X: Any, groups: Any = None) -> np.ndarray:
-        """Predict bag-level class labels mapped back to each instance row."""
+        """Label of each instance's bag (probability of ``classes_[1]`` >= 0.5)."""
         proba = self.predict_proba(X, groups=groups)
         return self.classes_[(proba[:, 1] >= 0.5).astype(int)]
 
     def get_artifact_metadata(self) -> dict[str, Any]:
-        """Return the most recent prediction pass's per-instance attention weights."""
+        """Attention weights of the last prediction, per instance."""
         return {"attention": self.last_attention_}

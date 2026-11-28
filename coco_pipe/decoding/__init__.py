@@ -33,7 +33,7 @@ from .configs import (
     TuningConfig,
     grouped_chance_assessment,
 )
-from .ensemble import ensemble_predictions, stack_oof_predictions
+from .ensemble import rank_average, stack_oof_predictions
 from .experiment import Experiment
 from .persistence import (
     completed_for_config,
@@ -75,7 +75,6 @@ from .stats import (
     benjamini_hochberg,
     binomial_accuracy_test,
     correct_sweep_pvalues,
-    evaluate_binary_scores,
     paired_prediction_test,
     run_statistical_assessment,
 )
@@ -120,8 +119,6 @@ __all__ = [
     "completed_for_config",
     "config_hash",
     "correct_sweep_pvalues",
-    "ensemble_predictions",
-    "evaluate_binary_scores",
     "execute_decoding_sweep",
     "execute_decoding_sweep_streaming",
     "get_capabilities",
@@ -137,6 +134,7 @@ __all__ = [
     "paired_prediction_test",
     "permute_labels_within_strata",
     "prepare_target",
+    "rank_average",
     "read_run_manifest",
     "read_sweep",
     "redact_sensitive",

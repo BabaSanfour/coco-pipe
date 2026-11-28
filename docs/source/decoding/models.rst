@@ -106,6 +106,35 @@ grid keys are automatically prefixed with ``clf__`` to match the pipeline step
 name (e.g., ``{"alpha": [...]}`` becomes ``{"clf__alpha": [...]}``) unless the key
 already contains ``__``.
 
+.. _decoding-mil:
+
+7. Multiple-Instance Learning
+-----------------------------
+
+When the label belongs to a set of rows (a subject's or a recording's windows)
+rather than to each row, :class:`~coco_pipe.decoding.mil.ABMILClassifier`
+scores each set ("bag") once. It weights the rows by attention (Ilse et al.,
+2018) and pools them, so the score can rest on a few rows. The bag of each row
+is its ``groups`` value, which also keeps a bag within one CV fold. It needs
+the ``mil`` extra (``pip install coco-pipe[mil]``).
+
+.. code-block:: python
+
+   from coco_pipe.decoding import (
+       ABMILClassifierConfig, CVConfig, Experiment, ExperimentConfig,
+   )
+
+   cfg = ExperimentConfig(
+       models={"mil": ABMILClassifierConfig(n_restarts=3)},
+       cv=CVConfig(strategy="stratified_group_kfold", n_splits=5),
+   )
+   result = Experiment(cfg).run(X_windows, y_windows, groups=subject_ids)
+
+Every row of a bag gets the bag's probability. Each fold's attention weights
+(summing to 1 per bag) are in ``result.raw["mil"]["metadata"][i]["artifacts"]["attention"]``.
+
+---
+
 .. _decoding-temporal:
 
 Temporal Decoding

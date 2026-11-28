@@ -157,6 +157,7 @@ decoding = [
 ]
 
 mil = [
+  "skorch",
   "torch",
   "torchmil",
 ]
