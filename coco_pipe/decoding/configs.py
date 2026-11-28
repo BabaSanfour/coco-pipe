@@ -315,7 +315,7 @@ class ABMILClassifierConfig(ClassicalEstimatorConfig):
     gated: bool = True
     hidden_dim: int | None = Field(64, ge=1)
     dropout: float = Field(0.25, ge=0.0, lt=1.0)
-    max_instances: int | None = Field(128, ge=1)
+    max_instances: int | None = Field(None, ge=1)
     max_epochs: int = Field(200, ge=1)
     patience: int = Field(20, ge=1)
     batch_size: int = Field(32, ge=1)

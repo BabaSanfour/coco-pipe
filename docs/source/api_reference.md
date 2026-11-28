@@ -29,7 +29,6 @@ The most commonly used classes and functions, grouped by module.
    coco_pipe.decoding.permute_labels_within_strata
    coco_pipe.decoding.rank_average
    coco_pipe.decoding.stack_oof_predictions
-   coco_pipe.decoding.mil.ABMILClassifier
 ```
 
 ### Dimensionality Reduction

@@ -44,24 +44,27 @@ def _padded(X: np.ndarray, rows: list[np.ndarray]) -> dict[str, np.ndarray]:
 
 
 class _SubsampleCollate:
-    """Batch bags, keeping at most ``max_instances`` random instances of each."""
+    """Batch bags, trimmed to the batch's longest bag.
+
+    With ``max_instances``, each bag keeps that many of its instances, drawn
+    at random (all of them when it has fewer).
+    """
 
     def __init__(self, max_instances: int | None, seed: int) -> None:
         self.max_instances = max_instances
-        self.rng = np.random.default_rng(seed)
+        self.generator = torch.Generator().manual_seed(seed)
 
     def __call__(self, batch: list) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
         Xb, yb = default_collate(batch)
-        bags = []
-        for x, mask in zip(Xb["x"], Xb["mask"], strict=True):
-            keep = np.flatnonzero(mask.numpy())
-            if self.max_instances is not None and len(keep) > self.max_instances:
-                keep = self.rng.choice(keep, size=self.max_instances, replace=False)
-            bags.append(x[torch.from_numpy(keep)])
-        lengths = torch.tensor([len(b) for b in bags])
-        x = torch.nn.utils.rnn.pad_sequence(bags, batch_first=True)
-        mask = torch.arange(x.shape[1])[None, :] < lengths[:, None]
-        return {"x": x, "mask": mask}, yb
+        x, mask = Xb["x"], Xb["mask"]
+        length = int(mask.sum(dim=1).max())
+        if self.max_instances is None or length <= self.max_instances:
+            return {"x": x[:, :length], "mask": mask[:, :length]}, yb
+        # random keys with padding sorted last: the first keys are random instances
+        keys = torch.rand(mask.shape, generator=self.generator).masked_fill(~mask, 2.0)
+        idx = keys.argsort(dim=1)[:, : self.max_instances]
+        x = x.gather(1, idx[..., None].expand(-1, -1, x.shape[-1]))
+        return {"x": x, "mask": mask.gather(1, idx)}, yb
 
 
 class _ABMILModule(torch.nn.Module):
@@ -121,9 +124,10 @@ class ABMILClassifier(ClassifierMixin, BaseEstimator):
         ``None`` uses the instances as they are.
     dropout : float, default=0.25
         Dropout of the instance projection.
-    max_instances : int or None, default=128
-        Instances drawn at random from each bag per training batch (``None``
-        keeps all). Validation and prediction use every instance.
+    max_instances : int or None, default=None
+        Instances drawn at random from each bag per training batch, to bound
+        memory and vary the instances seen; ``None`` keeps all. Validation and
+        prediction use every instance.
     max_epochs : int, default=200
         Maximum training epochs.
     patience : int, default=20
@@ -174,7 +178,7 @@ class ABMILClassifier(ClassifierMixin, BaseEstimator):
         gated: bool = True,
         hidden_dim: int | None = 64,
         dropout: float = 0.25,
-        max_instances: int | None = 128,
+        max_instances: int | None = None,
         max_epochs: int = 200,
         patience: int = 20,
         batch_size: int = 32,
