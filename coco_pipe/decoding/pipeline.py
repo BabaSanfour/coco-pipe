@@ -80,6 +80,8 @@ class DecodingUnit:
     The unit carries a fully-built :class:`ExperimentConfig` plus the data and
     provenance needed to fit, resume, export, and label it. It is a plain data
     object (picklable) so it can be dispatched to a process pool.
+    ``feature_blocks`` labels each feature's block for per-block preprocessing
+    (see :meth:`Experiment.run`).
     """
 
     experiment_config: ExperimentConfig
@@ -90,6 +92,7 @@ class DecodingUnit:
     run_config: dict[str, Any]
     groups: np.ndarray | None = None
     feature_names: Sequence[str] | None = None
+    feature_blocks: Sequence[str] | None = None
     sample_ids: Sequence[Any] | None = None
     sample_metadata: pd.DataFrame | None = None
     observation_level: str = "sample"
@@ -171,10 +174,11 @@ def run_decoding_unit(
     groups = None if unit.groups is None else np.asarray(unit.groups)
     # The resume hash covers the unit's exact input data as well as its config,
     # so a changed table, row set or feature set never reuses a stale fit.
+    blocks = () if unit.feature_blocks is None else (unit.feature_blocks,)
     run_config = {
         **unit.run_config,
         "data_fingerprint": data_digest(
-            unit.X, y, groups, unit.sample_ids, unit.feature_names
+            unit.X, y, groups, unit.sample_ids, unit.feature_names, *blocks
         ),
     }
     # What two records must share to be paired: the CV design and the
@@ -212,6 +216,7 @@ def run_decoding_unit(
             sample_metadata=unit.sample_metadata,
             observation_level=unit.observation_level,
             inferential_unit=unit.inferential_unit,
+            feature_blocks=unit.feature_blocks,
         )
         result.export(output_dir, config=run_config)
         return _unit_records(

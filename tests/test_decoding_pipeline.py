@@ -12,6 +12,7 @@ from coco_pipe.decoding import (
     CVConfig,
     DecodingUnit,
     ExperimentConfig,
+    ReducerConfig,
     StatisticalAssessmentConfig,
     TuningConfig,
     execute_decoding_sweep,
@@ -110,6 +111,28 @@ def test_resume_refuses_a_fit_made_on_other_data(tmp_path):
     relabelled = _unit(tmp_path, sample_ids=[f"t{idx}" for idx in range(20)])
     with pytest.raises(RuntimeError, match="input data changed"):
         run_decoding_unit(relabelled)
+
+
+def test_feature_blocks_reach_the_fit_and_the_resume_check(tmp_path):
+    # PCA to 1 component on block "ab", block "cd" unreduced
+    config = _experiment_config().model_copy(
+        update={
+            "reducer": ReducerConfig(enabled=True, n_components={"ab": 1, "cd": None})
+        }
+    )
+    blocks = ["ab", "ab", "cd", "cd"]
+    records = run_decoding_unit(
+        _unit(tmp_path, experiment_config=config, feature_blocks=blocks)
+    )
+    assert all(r["status"] == "success" for r in records)
+    with pytest.raises(RuntimeError, match="input data changed"):
+        run_decoding_unit(
+            _unit(
+                tmp_path,
+                experiment_config=config,
+                feature_blocks=["ab", "cd", "cd", "cd"],
+            )
+        )
 
 
 def test_records_carry_cv_design_and_sample_set(tmp_path):
