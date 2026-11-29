@@ -1134,6 +1134,12 @@ def test_predict_aggregates_retained_estimators_and_omits_from_payload():
     assert scores.shape == (len(X_ext),)
     assert fold_scores.shape == (2, len(X_ext))
     np.testing.assert_allclose(fold_scores.mean(axis=0), scores)
+    # each fold's estimator gives its own test rows their out-of-fold scores
+    for fold, rows in res.get_predictions().groupby("Fold"):
+        own = res.predict(
+            X[rows["SampleIndex"]], method="decision_function", aggregate=None
+        )
+        np.testing.assert_allclose(own[int(fold)], rows["y_score"].to_numpy())
 
     proba = res.predict(X_ext, method="predict_proba")
     assert proba.shape == (len(X_ext), 2)

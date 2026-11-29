@@ -172,28 +172,38 @@ def run_decoding_unit(
     metrics = list(unit.experiment_config.metrics or ())
     y = np.asarray(unit.y)
     groups = None if unit.groups is None else np.asarray(unit.groups)
+    cv = unit.experiment_config.cv
+    test_fold = None
+    if cv.strategy == "predefined" and unit.sample_metadata is not None:
+        fold_col = cv.fold_col or "fold"
+        if fold_col in unit.sample_metadata:
+            test_fold = np.asarray(unit.sample_metadata[fold_col])
     # The resume hash covers the unit's exact input data as well as its config,
-    # so a changed table, row set or feature set never reuses a stale fit.
-    blocks = () if unit.feature_blocks is None else (unit.feature_blocks,)
+    # so a changed table, row set, feature set or fold assignment never reuses a
+    # stale fit (blocks and predefined folds only when set: other hashes keep).
+    extra = [value for value in (unit.feature_blocks, test_fold) if value is not None]
     run_config = {
         **unit.run_config,
         "data_fingerprint": data_digest(
-            unit.X, y, groups, unit.sample_ids, unit.feature_names, *blocks
+            unit.X, y, groups, unit.sample_ids, unit.feature_names, *extra
         ),
     }
     # What two records must share to be paired: the CV design and the
-    # (order-free) set of samples scored. A malformed unit (e.g. mismatched
-    # lengths) gets none, so the fit records the failure and stays unpaired.
-    cv = unit.experiment_config.cv
+    # (order-free) set of samples scored, with their predefined folds. A malformed
+    # unit (e.g. mismatched lengths) gets none, so the fit records the failure
+    # and stays unpaired.
     sample_ids = unit.sample_ids if unit.sample_ids is not None else range(len(y))
     try:
+        rows = [map(str, sample_ids), map(str, y.tolist())]
+        if test_fold is not None:
+            rows.append(map(str, test_fold))
         design = {
             "cv_strategy": cv.strategy,
-            "effective_n_splits": resolve_effective_n_splits(cv, y=y, groups=groups),
-            "cv_random_state": cv.random_state,
-            "cohort_signature": data_digest(
-                sorted(zip(map(str, sample_ids), map(str, y.tolist()), strict=True))
+            "effective_n_splits": resolve_effective_n_splits(
+                cv, y=y, groups=groups, test_fold=test_fold
             ),
+            "cv_random_state": cv.random_state,
+            "cohort_signature": data_digest(sorted(zip(*rows, strict=True))),
             "n_samples": len(y),
             "n_groups": len(y) if groups is None else int(pd.unique(groups).size),
         }

@@ -415,6 +415,11 @@ def get_cv_splitter(
         if test_fold is None:
             raise ValueError("CV strategy 'predefined' requires test_fold.")
         arr = np.asarray(test_fold)
+        if pd.isna(arr).any():
+            raise ValueError(
+                "The predefined fold column has missing values: give every row a "
+                "fold, or -1 to always train on it."
+            )
         if np.issubdtype(arr.dtype, np.integer):
             fold_ids = arr.astype(int)
         else:

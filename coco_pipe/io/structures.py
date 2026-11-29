@@ -857,6 +857,7 @@ class DataContainer:
         if isinstance(max_obs, Mapping):
             if not max_obs:
                 return self
+            max_obs = {str(k): v for k, v in max_obs.items()}
         else:
             max_obs = int(max_obs)
             if max_obs < 1:
@@ -872,7 +873,9 @@ class DataContainer:
         for key, rows in rows_by_cell.items():
             key_tuple = key if isinstance(key, tuple) else (key,)
             cap = (
-                max_obs.get(key_tuple[-1]) if isinstance(max_obs, Mapping) else max_obs
+                max_obs.get(str(key_tuple[-1]))
+                if isinstance(max_obs, Mapping)
+                else max_obs
             )
             if cap is not None and len(rows) > cap:
                 tag = "|".join(str(part) for part in key_tuple)

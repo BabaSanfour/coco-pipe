@@ -151,8 +151,9 @@ def stack_oof_predictions(
     Raises
     ------
     ValueError
-        If *inputs* is empty, a unit of *y* has no fold, an input has no ``ids``
-        or its config holds more than one model.
+        If *inputs* is empty, a unit of *y* has no fold, an input has no ``ids``,
+        its ``ids`` share no unit with *y*, or its config holds more than one
+        model.
     RuntimeError
         If an input fails to fit.
     """
@@ -161,6 +162,8 @@ def stack_oof_predictions(
     for name, (data, cfg) in inputs.items():
         if data.ids is None:
             raise ValueError(f"Input '{name}' must define ids.")
+        if not y.index.isin(data.ids).any():
+            raise ValueError(f"Input '{name}' ids share no unit with y.")
         if len(cfg.models) != 1:
             raise ValueError(f"Input '{name}' must configure exactly one model.")
     if combiner is None:

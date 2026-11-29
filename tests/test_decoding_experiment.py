@@ -545,6 +545,51 @@ def test_predefined_folds_and_per_block_pca_pipeline():
     with pytest.raises(ValueError, match="fold_col 'fold' not found"):
         Experiment(cfg_scalar).run(container.X, y)
 
+    # A mapping must cover every column, and n_components may only name blocks
+    meta = pd.DataFrame({"Subject": ids, "Session": "01", "fold": folds})
+    with pytest.raises(ValueError, match="cover every column"):
+        Experiment(cfg_scalar).run(
+            container.X, y, sample_metadata=meta, feature_blocks={"A": slice(0, 12)}
+        )
+    typo = cfg_scalar.model_copy(
+        update={"reducer": ReducerConfig(enabled=True, n_components={"a": 4})}
+    )
+    error = Experiment(typo).run(container, y, groups=ids, sample_ids=ids).raw["lr"]
+    assert "unknown blocks ['a']" in error["error"]
+    subject = cfg_scalar.model_copy(update={"use_scaler": "subject"})
+    error = Experiment(subject).run(container, y, groups=ids, sample_ids=ids).raw["lr"]
+    assert "use_scaler='subject'" in error["error"]
+    # A row without a fold, or a group split across folds, is refused
+    gaps = meta.assign(fold=np.where(np.arange(n) == 0, np.nan, folds))
+    error = Experiment(cfg_scalar).run(container.X, y, sample_metadata=gaps).raw["lr"]
+    assert "missing values" in error["error"]
+    pairs = np.repeat(ids[::2], 2)  # rows 2k and 2k + 1 share a group, in two folds
+    error = Experiment(cfg_scalar).run(container, y, groups=pairs, sample_ids=ids)
+    assert "split groups across folds" in error.raw["lr"]["error"]
+
+
+def test_interleaved_blocks_keep_each_feature_name_with_its_column():
+    rng = np.random.default_rng(0)
+    y = np.array([0, 1] * 30)
+    X = rng.normal(size=(60, 4))
+    X[:, 2] += 2.0 * y  # f2, in block "a", which comes second in the model's columns
+    cfg = ExperimentConfig(
+        models={"lr": ClassicalModelConfig(estimator="LogisticRegression")},
+        cv=CVConfig(strategy="stratified", n_splits=3, shuffle=True, random_state=0),
+        metrics=["accuracy"],
+        n_jobs=1,
+        verbose=False,
+    )
+    res = Experiment(cfg).run(
+        X,
+        y,
+        feature_names=["f0", "f1", "f2", "f3"],
+        feature_blocks=["a", "b", "a", "b"],
+    )
+    importances = res.raw["lr"]["importances"]
+    names = importances["feature_names"]
+    assert names[int(np.argmax(np.abs(importances["mean"])))] == "f2"
+
 
 def test_custom_neural_estimator_routes_groups_and_collects_artifacts():
     class _ToyBagMIL(ClassifierMixin, BaseEstimator):

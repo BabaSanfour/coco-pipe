@@ -96,6 +96,9 @@ def test_stack_oof_predictions_combines_inputs_with_missing_units():
     no_ids = DataContainer(X=X1, dims=("obs", "feature"))
     with pytest.raises(ValueError, match="must define ids"):
         stack_oof_predictions({"bad": (no_ids, plain)}, y, folds)
+    int_ids = _container(X1, np.arange(n))
+    with pytest.raises(ValueError, match=r"Input 'wrong_ids'.*share no unit"):
+        stack_oof_predictions({"wrong_ids": (int_ids, plain)}, y, folds)
     two_models = plain.model_copy(
         update={"models": {**plain.models, "lr2": plain.models["lr"]}}
     )

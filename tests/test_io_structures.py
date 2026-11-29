@@ -865,6 +865,22 @@ def test_subsample_caps_per_cell_deterministically():
         container.subsample(0, by="subject")
 
 
+def test_subsample_matches_integer_mapping_keys():
+    container = DataContainer(
+        X=np.arange(20, dtype=float).reshape(10, 2),
+        dims=("obs", "feature"),
+        coords={
+            "feature": np.array(["f0", "f1"]),
+            "subject": np.array(["a"] * 10),
+            "condition": np.array([1] * 6 + [2] * 4),
+        },
+        ids=np.array([f"r{i}" for i in range(10)]),
+    )
+    capped = container.subsample({1: 3}, by=("subject", "condition"))
+    assert (capped.coords["condition"] == 1).sum() == 3
+    assert (capped.coords["condition"] == 2).sum() == 4
+
+
 def test_aggregate_groups_keeps_each_feature_coordinate_with_its_column():
     # the first group has as many features as there are subjects: its
     # coordinates must not end up on the observation axis

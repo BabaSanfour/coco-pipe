@@ -135,6 +135,22 @@ def test_feature_blocks_reach_the_fit_and_the_resume_check(tmp_path):
         )
 
 
+def test_predefined_folds_reach_the_resume_check_and_the_design(tmp_path):
+    config = _experiment_config().model_copy(
+        update={"cv": CVConfig(strategy="predefined", fold_col="fold")}
+    )
+
+    def unit(folds):
+        base = _unit(tmp_path, experiment_config=config)
+        metadata = base.sample_metadata.assign(fold=np.repeat(folds, 2))
+        return _unit(tmp_path, experiment_config=config, sample_metadata=metadata)
+
+    (record,) = run_decoding_unit(unit([0, 1, 2] * 3 + [0]))
+    assert record["effective_n_splits"] == 3
+    with pytest.raises(RuntimeError, match="input data changed"):
+        run_decoding_unit(unit([0, 1] * 5))
+
+
 def test_records_carry_cv_design_and_sample_set(tmp_path):
     fresh = run_decoding_unit(_unit(tmp_path))
     resumed = run_decoding_unit(_unit(tmp_path))

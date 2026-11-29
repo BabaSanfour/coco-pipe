@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 import joblib
 import numpy as np
 import pandas as pd
+from sklearn import config_context
 from sklearn.base import BaseEstimator, clone
 from sklearn.compose import ColumnTransformer
 from sklearn.decomposition import PCA
@@ -33,6 +34,7 @@ from sklearn.feature_selection import (
 )
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+from sklearn.utils.metadata_routing import get_routing_for_object
 from sklearn.utils.multiclass import type_of_target
 
 from coco_pipe.utils import get_environment_info
@@ -284,7 +286,19 @@ class Experiment:
             )
         if allow_prep and (self.config.use_scaler or reducer_cfg.enabled):
             if feature_blocks is not None:
+                if self.config.use_scaler == "subject":
+                    # a ColumnTransformer cannot pass groups to its scalers at predict
+                    raise ValueError(
+                        "use_scaler='subject' is not supported with feature_blocks."
+                    )
                 n_comp_cfg = reducer_cfg.n_components
+                if isinstance(n_comp_cfg, dict) and (
+                    unknown := sorted(set(n_comp_cfg) - set(feature_blocks))
+                ):
+                    raise ValueError(
+                        f"reducer.n_components names unknown blocks {unknown}; "
+                        f"the blocks are {list(feature_blocks)}."
+                    )
                 transformers = []
                 for block_name, cols in feature_blocks.items():
                     if isinstance(n_comp_cfg, dict):
@@ -356,6 +370,16 @@ class Experiment:
             and self.config.grids
             and model_name in self.config.grids
         ):
+            with config_context(enable_metadata_routing=True):
+                needs_groups = get_routing_for_object(full_est).consumes(
+                    "predict_proba", ["groups"]
+                )
+            if needs_groups:
+                # the search's scorer calls predict without groups: every score NaN
+                raise ValueError(
+                    f"Model '{model_name}' needs groups to predict (e.g. bags), which "
+                    "the tuning scorer cannot pass: tuning it is not supported."
+                )
             est = self._wrap_with_tuning(model_name, est)
 
         if self.config.calibration.enabled:
@@ -727,6 +751,13 @@ class Experiment:
 
         self._feature_names = self._resolve_feature_names(X, feature_names)
         resolved_blocks = self._resolve_feature_blocks(X, feature_blocks)
+        # The blocks' ColumnTransformer emits its columns block by block, so the
+        # model's features (importances, selection) are named in that order.
+        self._model_feature_names = (
+            [self._feature_names[i] for cols in resolved_blocks.values() for i in cols]
+            if resolved_blocks
+            else list(self._feature_names)
+        )
         self._sample_ids = self._resolve_sample_ids(len(X), sample_ids)
         if observation_level not in {"sample", "epoch"}:
             raise ValueError("observation_level must be 'sample' or 'epoch'.")
@@ -931,6 +962,16 @@ class Experiment:
         if self.config.cv.strategy == "predefined":
             fold_col = self.config.cv.fold_col or "fold"
             test_fold = sample_metadata[fold_col].to_numpy()
+            if groups is not None:
+                # a group's rows in two folds would leak between training and test
+                folds = pd.Series(test_fold).astype(str)
+                spans = folds.groupby(np.asarray(groups)).nunique()
+                if (spans > 1).any():
+                    split = list(spans.index[spans > 1][:3])
+                    raise ValueError(
+                        f"Predefined folds split groups across folds (e.g. {split}): "
+                        "give each group one fold."
+                    )
         cv = get_cv_splitter(self.config.cv, groups=groups, y=y, test_fold=test_fold)
         splits = (
             list(cv.split(X, y))
@@ -958,7 +999,7 @@ class Experiment:
             "spec": spec,
             "temporal_alignment_config": self.config.temporal_alignment,
             "tuning_config": self.config.tuning,
-            "feature_names": self._feature_names,
+            "feature_names": self._model_feature_names,
             "search_enabled": (
                 self.config.tuning.enabled
                 and self.config.grids is not None
@@ -1034,8 +1075,8 @@ class Experiment:
                 "mean": np.mean(stack, axis=0),
                 "std": np.std(stack, axis=0),
                 "raw": stack,
-                "feature_names": self._feature_names
-                if len(self._feature_names) == stack.shape[1]
+                "feature_names": self._model_feature_names
+                if len(self._model_feature_names) == stack.shape[1]
                 else [f"feature_{idx}" for idx in range(stack.shape[1])],
             }
 
@@ -1271,10 +1312,15 @@ class Experiment:
             raise ValueError("feature_blocks requires a 2D feature matrix X.")
         if isinstance(feature_blocks, Mapping):
             columns = np.arange(X.shape[1])
-            return {
+            blocks = {
                 str(k): columns[v].tolist() if isinstance(v, slice) else list(v)
                 for k, v in feature_blocks.items()
             }
+            # a column outside every block would be dropped silently
+            covered = sorted(int(i) for cols in blocks.values() for i in cols)
+            if covered != list(range(X.shape[1])):
+                raise ValueError("feature_blocks must cover every column of X once.")
+            return blocks
         labels = np.asarray(feature_blocks)
         if len(labels) != X.shape[1]:
             raise ValueError(

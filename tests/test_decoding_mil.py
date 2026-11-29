@@ -12,6 +12,7 @@ from coco_pipe.decoding import (
     Experiment,
     ExperimentConfig,
     ReducerConfig,
+    TuningConfig,
 )
 from coco_pipe.decoding.mil import ABMILClassifier
 from coco_pipe.io import DataContainer
@@ -126,8 +127,25 @@ def test_abmil_is_reproducible_and_resolves_by_alias():
         n_jobs=1,
         verbose=False,
     )
-    res = Experiment(cfg).run(X, y, groups=groups)
-    assert res.get_predictions()["y_proba_1"].between(0, 1).all()
+    res = Experiment(cfg.model_copy(update={"return_estimator": True})).run(
+        X, y, groups=groups
+    )
+    # each fold's model gives its own test bags their out-of-fold probabilities
+    for fold, rows in res.get_predictions().groupby("Fold"):
+        idx = rows["SampleIndex"].to_numpy()
+        own = res.predict(X[idx], groups=groups[idx], aggregate=None)
+        np.testing.assert_allclose(own[int(fold)][:, 1], rows["y_proba_1"], atol=1e-6)
+    with pytest.raises(ValueError, match="pass groups="):
+        res.predict(X)
+    # its scorer would call predict without the bags: tuning it is refused
+    tuned = cfg.model_copy(
+        update={
+            "grids": {"mil": {"att_dim": [8, 16]}},
+            "tuning": TuningConfig(enabled=True, scoring="roc_auc"),
+        }
+    )
+    error = Experiment(tuned).run(X, y, groups=groups).raw["mil"]["error"]
+    assert "tuning it is not supported" in error
 
 
 def test_abmil_rejects_invalid_bags():
