@@ -858,6 +858,10 @@ class DataContainer:
             if not max_obs:
                 return self
             max_obs = {str(k): v for k, v in max_obs.items()}
+            if any(v is not None and int(v) < 1 for v in max_obs.values()):
+                raise ValueError(
+                    "max_obs caps must be positive integers (None: no cap)."
+                )
         else:
             max_obs = int(max_obs)
             if max_obs < 1:

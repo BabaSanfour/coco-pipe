@@ -371,8 +371,10 @@ class Experiment:
             and model_name in self.config.grids
         ):
             with config_context(enable_metadata_routing=True):
-                needs_groups = get_routing_for_object(full_est).consumes(
-                    "predict_proba", ["groups"]
+                routing = get_routing_for_object(full_est)
+                needs_groups = any(
+                    routing.consumes(method, ["groups"])
+                    for method in ("predict", "predict_proba", "decision_function")
                 )
             if needs_groups:
                 # the search's scorer calls predict without groups: every score NaN
@@ -751,11 +753,13 @@ class Experiment:
 
         self._feature_names = self._resolve_feature_names(X, feature_names)
         resolved_blocks = self._resolve_feature_blocks(X, feature_blocks)
-        # The blocks' ColumnTransformer emits its columns block by block, so the
-        # model's features (importances, selection) are named in that order.
+        # The blocks' ColumnTransformer (scaling or PCA) emits its columns block by
+        # block, so the model's features (importances, selection) are named in that
+        # order; without it the model sees the columns as given.
         self._model_feature_names = (
             [self._feature_names[i] for cols in resolved_blocks.values() for i in cols]
             if resolved_blocks
+            and (self.config.use_scaler or self.config.reducer.enabled)
             else list(self._feature_names)
         )
         self._sample_ids = self._resolve_sample_ids(len(X), sample_ids)
@@ -962,17 +966,17 @@ class Experiment:
         if self.config.cv.strategy == "predefined":
             fold_col = self.config.cv.fold_col or "fold"
             test_fold = sample_metadata[fold_col].to_numpy()
-            if groups is not None:
-                # a group's rows in two folds would leak between training and test
-                folds = pd.Series(test_fold).astype(str)
-                spans = folds.groupby(np.asarray(groups)).nunique()
-                if (spans > 1).any():
-                    split = list(spans.index[spans > 1][:3])
-                    raise ValueError(
-                        f"Predefined folds split groups across folds (e.g. {split}): "
-                        "give each group one fold."
-                    )
         cv = get_cv_splitter(self.config.cv, groups=groups, y=y, test_fold=test_fold)
+        if test_fold is not None and groups is not None:
+            # a group's rows in two folds would leak between training and test
+            folds = pd.Series(test_fold).astype(str)
+            spans = folds.groupby(np.asarray(groups)).nunique()
+            if (spans > 1).any():
+                split = list(spans.index[spans > 1][:3])
+                raise ValueError(
+                    f"Predefined folds split groups across folds (e.g. {split}): "
+                    "give each group one fold."
+                )
         splits = (
             list(cv.split(X, y))
             if self.config.cv.strategy == "predefined"

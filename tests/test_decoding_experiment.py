@@ -566,6 +566,11 @@ def test_predefined_folds_and_per_block_pca_pipeline():
     pairs = np.repeat(ids[::2], 2)  # rows 2k and 2k + 1 share a group, in two folds
     error = Experiment(cfg_scalar).run(container, y, groups=pairs, sample_ids=ids)
     assert "split groups across folds" in error.raw["lr"]["error"]
+    gap_container = container.replace(
+        coords={**container.coords, "fold": gaps["fold"].to_numpy()}
+    )
+    error = Experiment(cfg_scalar).run(gap_container, y, groups=pairs, sample_ids=ids)
+    assert "missing values" in error.raw["lr"]["error"]  # the missing fold, first
 
 
 def test_interleaved_blocks_keep_each_feature_name_with_its_column():
@@ -587,6 +592,16 @@ def test_interleaved_blocks_keep_each_feature_name_with_its_column():
         feature_blocks=["a", "b", "a", "b"],
     )
     importances = res.raw["lr"]["importances"]
+    names = importances["feature_names"]
+    assert names[int(np.argmax(np.abs(importances["mean"])))] == "f2"
+    # without scaling or PCA no ColumnTransformer runs: the columns stay as given
+    plain = Experiment(cfg.model_copy(update={"use_scaler": False})).run(
+        X,
+        y,
+        feature_names=["f0", "f1", "f2", "f3"],
+        feature_blocks=["a", "b", "a", "b"],
+    )
+    importances = plain.raw["lr"]["importances"]
     names = importances["feature_names"]
     assert names[int(np.argmax(np.abs(importances["mean"])))] == "f2"
 

@@ -879,6 +879,8 @@ def test_subsample_matches_integer_mapping_keys():
     capped = container.subsample({1: 3}, by=("subject", "condition"))
     assert (capped.coords["condition"] == 1).sum() == 3
     assert (capped.coords["condition"] == 2).sum() == 4
+    with pytest.raises(ValueError, match="positive integers"):
+        container.subsample({1: 0}, by=("subject", "condition"))
 
 
 def test_aggregate_groups_keeps_each_feature_coordinate_with_its_column():
