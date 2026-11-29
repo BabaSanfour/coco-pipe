@@ -491,6 +491,9 @@ class BrainDecodeBackend(BackendBase):
                     if self._metadata.name == "labram":
                         # one token per channel and time patch, channel-major
                         tokens = tokens.unflatten(1, (tensor.shape[1], -1))
+                    elif self._metadata.name.startswith("steegformer"):
+                        # one token per time patch and channel, time-major
+                        tokens = tokens.unflatten(1, (-1, tensor.shape[1]))
                     token_chunks.append(self._from_tensor(tokens))
         embeddings = np.concatenate(embedding_chunks, axis=0)
         if return_tokens:
@@ -504,6 +507,13 @@ class BrainDecodeBackend(BackendBase):
         into those two axes, unless the model interpolates channels: its tokens
         then cover its target channels, not the input ones, and stay flat.
         """
+        # ST-EEGFormer's patch tokens (its CLS token is not a window token)
+        steegformer = {
+            "token_source": "return_features.features",
+            "token_axes": ["window", "time_patch", "channel", "feature"],
+            "token_observation_axes": ["time_patch", "channel"],
+            "token_feature_axis": "feature",
+        }
         layouts = {
             "cbramod": {
                 "token_source": "return_features.features",
@@ -523,6 +533,8 @@ class BrainDecodeBackend(BackendBase):
                 "token_observation_axes": ["channel", "time_patch"],
                 "token_feature_axis": "feature",
             },
+            "steegformer_large": steegformer,
+            "steegformer_largev2": steegformer,
             "luna": {
                 "token_source": "return_features.features",
                 "token_axes": ["window", "time_patch", "feature"],
