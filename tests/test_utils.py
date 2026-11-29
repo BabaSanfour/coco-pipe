@@ -113,6 +113,15 @@ def test_get_environment_info(mock_get_version, mock_get_git):
     assert versions["pkg2"] == "dist2_v1"
 
 
+def test_get_environment_info_returns_an_independent_copy():
+    first = get_environment_info()
+    first["tag"] = "mutated"
+    first["versions"]["numpy"] = "mutated"
+    second = get_environment_info()
+    assert "tag" not in second
+    assert second["versions"]["numpy"] != "mutated"
+
+
 def test_slug():
     # Regular slugification
     assert slug("hello world") == "hello-world"

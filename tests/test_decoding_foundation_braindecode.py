@@ -429,6 +429,25 @@ def test_luna_finds_positions_whatever_the_case_of_the_names(offline):
     np.testing.assert_array_equal(embed(upper), embed(DEFAULT_CHANNELS))
 
 
+def test_steegformer_tokens_are_its_time_patch_and_channel_grid(offline):
+    import torch
+
+    backend, X = _load("steegformer_large", pretrained=False, seed=0)
+    pooled, tokens = backend.transform(X, return_tokens=True)
+    layout = backend.get_token_output_metadata()
+    assert layout["token_axes"] == ["window", "time_patch", "channel", "feature"]
+    assert tokens.shape[2] == len(DEFAULT_CHANNELS)
+    np.testing.assert_allclose(pooled, tokens.mean(axis=(1, 2)), rtol=1e-5, atol=1e-6)
+    # braindecode flattens (time patch, channel), time-major
+    with torch.no_grad():
+        raw = backend._model(
+            torch.as_tensor(backend._native_input(X)), return_features=True
+        )["features"].numpy()
+    np.testing.assert_allclose(
+        tokens.reshape(len(X), -1, tokens.shape[-1]), raw, rtol=1e-4, atol=1e-5
+    )
+
+
 @pytest.mark.parametrize("model_key", ["steegformer_large", "steegformer_largev2"])
 def test_steegformer_channels_take_the_slots_of_their_names(offline, model_key):
     from braindecode.models.steegformer import STEEGFORMER_CHANNEL_ORDER

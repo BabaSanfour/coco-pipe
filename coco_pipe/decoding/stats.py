@@ -24,6 +24,7 @@ from scipy.stats import beta, binom, false_discovery_control, norm
 
 from coco_pipe.utils import _label_permuter
 
+from ._diagnostics import proba_columns
 from ._metrics import get_metric_spec
 from .configs import StatisticalAssessmentConfig
 
@@ -208,10 +209,7 @@ def aggregate_predictions_for_inference(
         raise ValueError("majority aggregation is only valid for classification.")
 
     group_cols = [unit_col, *temporal_cols]
-    proba_cols = sorted(
-        [col for col in frame.columns if col.startswith("y_proba_")],
-        key=lambda value: int(value.rsplit("_", 1)[-1]),
-    )
+    proba_cols = proba_columns(frame.columns)
 
     agg_dict = {"y_true": "first"}
     if task == "classification":

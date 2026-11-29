@@ -12,6 +12,7 @@ from ._metrics import get_scorer
 from ._specs import SignalMetadata
 from ._splitters import get_cv_splitter
 from .configs import (
+    ABMILClassifierConfig,
     ChanceAssessmentConfig,
     CheckpointConfig,
     ClassicalModelConfig,
@@ -32,6 +33,7 @@ from .configs import (
     TuningConfig,
     grouped_chance_assessment,
 )
+from .ensemble import rank_average, stack_oof_predictions
 from .experiment import Experiment
 from .persistence import (
     completed_for_config,
@@ -58,6 +60,7 @@ from .pipeline import (
 )
 from .registry import (
     EstimatorCapabilities,
+    EstimatorSpec,
     get_capabilities,
     get_estimator_cls,
     get_foundation_model_spec,
@@ -78,6 +81,7 @@ from .stats import (
 from .targets import prepare_target, safe_group_n_splits
 
 __all__ = [
+    "ABMILClassifierConfig",
     "CVConfig",
     "ChanceAssessmentConfig",
     "CheckpointConfig",
@@ -86,6 +90,7 @@ __all__ = [
     "DeviceConfig",
     "ErasureConfig",
     "EstimatorCapabilities",
+    "EstimatorSpec",
     # Execution
     "Experiment",
     # Configs
@@ -129,6 +134,7 @@ __all__ = [
     "paired_prediction_test",
     "permute_labels_within_strata",
     "prepare_target",
+    "rank_average",
     "read_run_manifest",
     "read_sweep",
     "redact_sensitive",
@@ -140,6 +146,7 @@ __all__ = [
     # Stats Utilities
     "run_statistical_assessment",
     "safe_group_n_splits",
+    "stack_oof_predictions",
     "stamp_primary_metric",
     "write_run_status",
     "write_run_summary",
