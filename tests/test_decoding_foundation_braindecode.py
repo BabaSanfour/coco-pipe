@@ -238,8 +238,7 @@ def test_experiment_keeps_each_folds_test_embeddings():
     rows, embeddings = result.get_embeddings("eegnet")
     # every window once, from the fold that held it out
     assert sorted(rows["SampleID"]) == ids
-    splits = result.get_splits("eegnet")
-    test = splits[splits["Set"] == "test"].set_index("SampleID")["Fold"]
+    test = result.get_predictions().set_index("SampleID")["Fold"]
     assert rows.set_index("SampleID")["Fold"].sort_index().equals(test.sort_index())
     assert embeddings.shape == (16, 128)  # EEGNet's final-layer input, 2 s
 

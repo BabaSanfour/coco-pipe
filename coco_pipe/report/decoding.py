@@ -12,8 +12,9 @@ from typing import Any, Literal
 
 import pandas as pd
 
-from coco_pipe.decoding import ExperimentResult
+from coco_pipe.decoding import Sweep
 from coco_pipe.io.quality import QCResult
+from coco_pipe.utils import slug
 
 from ._constants import (
     DECODING_PRESETS,
@@ -1055,32 +1056,47 @@ def make_decoding_result_report(
 
 
 def render_unit_reports(
-    records: Sequence[Mapping[str, Any]],
+    sweep: Sweep,
+    reports_dir: str | Path,
     *,
-    modes: Sequence[str],
+    modes: Sequence[str] = (),
     feature_metadata: pd.DataFrame | None = None,
     asset_urls: dict[str, str] | str | None = "inline",
     title_fn: Callable[[Mapping[str, Any]], str] | None = None,
     sections: str | Sequence[str] = "compact",
     on_error: Literal["raise", "warn", "placeholder"] = "placeholder",
-) -> None:
-    """Render per-unit decoding reports from successful sweep artifacts."""
-    report_modes = {str(mode) for mode in modes}
+) -> list[Path]:
+    """Render per-unit decoding reports under *reports_dir* only when asked."""
+    report_modes = {str(mode) for mode in modes if mode}
+    if not report_modes or sweep.results.empty:
+        return []
+    reports_root = Path(reports_dir)
     seen: set[str] = set()
-    for record in records:
-        if record.get("status") != "success" or record.get("reason") == "resumed":
+    written: list[Path] = []
+    for record in sweep.results.to_dict("records"):
+        if record.get("status") != "success":
             continue
         if str(record.get("analysis_mode")) not in report_modes:
             continue
-        output_dir = record.get("output_dir")
-        if not output_dir or str(output_dir) in seen:
+        fit_id = record.get("fit")
+        if not isinstance(fit_id, str) or not fit_id or fit_id in seen:
             continue
-        seen.add(str(output_dir))
-        result_path = Path(str(output_dir)) / "result.joblib"
-        if not result_path.exists():
+        seen.add(fit_id)
+
+        report_path = reports_root / f"{slug(fit_id)}.html"
+        if record.get("reason") == "resumed" and report_path.exists():
             continue
+
         try:
-            result = ExperimentResult.load(result_path)
+            result = sweep.result(fit_id)
+        except FileNotFoundError:
+            continue
+        except Exception as exc:
+            LOGGER.warning("Failed to load result for %s: %s", fit_id, exc)
+            continue
+
+        try:
+            report_path.parent.mkdir(parents=True, exist_ok=True)
             make_decoding_result_report(
                 result,
                 title=title_fn(record) if title_fn is not None else "Decoding Report",
@@ -1088,10 +1104,12 @@ def render_unit_reports(
                 sections=sections,
                 on_error=on_error,
                 asset_urls=asset_urls,
-                output_path=str(Path(str(output_dir)) / "report.html"),
+                output_path=str(report_path),
             )
+            written.append(report_path)
         except Exception as exc:
-            LOGGER.warning("Failed to render report for %s: %s", output_dir, exc)
+            LOGGER.warning("Failed to render report for %s: %s", fit_id, exc)
+    return written
 
 
 def _append_section(

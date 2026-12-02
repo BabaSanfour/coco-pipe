@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-import pandas as pd
 
 from coco_pipe.utils import stable_hash
 
@@ -105,9 +103,6 @@ def data_digest(*values: Any) -> str:
     return digest.hexdigest()[:16]
 
 
-RUN_MANIFEST_FILENAME = "run_manifest.json"
-
-
 def make_serializable(obj: Any) -> Any:
     """Recursively convert NumPy types to JSON-safe Python primitives."""
     if isinstance(obj, np.ndarray):
@@ -129,85 +124,54 @@ def make_serializable(obj: Any) -> Any:
     return obj
 
 
-def write_run_manifest(output_dir: str | Path, manifest: Mapping[str, Any]) -> Path:
-    """Write a unit's manifest in one step, so it is never seen half-written."""
-    path = Path(output_dir) / RUN_MANIFEST_FILENAME
-    temporary = path.with_suffix(".json.tmp")
-    temporary.write_text(
-        json.dumps(make_serializable(dict(manifest)), indent=2, sort_keys=True),
-        encoding="utf-8",
-    )
-    temporary.replace(path)
-    return path
-
-
-def read_run_manifest(output_dir: str | Path) -> dict[str, Any] | None:
-    """Return a unit's manifest, or None if the unit has not finished."""
-    path = Path(output_dir) / RUN_MANIFEST_FILENAME
-    if not path.exists():
-        return None
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
 def completed_for_config(
-    output_dir: str | Path,
+    records: Sequence[Mapping[str, Any]] | None,
     config: Mapping[str, Any],
+    *,
+    label: str = "",
 ) -> bool:
-    """Return whether ``output_dir`` contains a successful matching run."""
-    manifest = read_run_manifest(output_dir)
-    if manifest is None or manifest.get("status") != "success":
+    """Return whether inventory ``records`` hold a successful matching fit."""
+    if not records:
+        return False
+    successful = [r for r in records if r.get("status") == "success"]
+    if not successful:
         return False
     expected = config_hash(config)
-    actual = manifest.get("config_hash")
+    actual = successful[0].get("config_hash")
     if actual != expected:
+        where = f" {label}" if label else ""
         raise RuntimeError(
             "Config hash mismatch (config or input data changed) for completed "
-            f"output {output_dir}: "
+            f"output{where}: "
             f"existing={actual}, requested={expected}. Use overwrite to replace it."
         )
     return True
 
 
 def load_completed_result_records(
-    output_dir: str | Path,
+    records: Sequence[Mapping[str, Any]],
     context: Mapping[str, Any],
     *,
     metrics: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Rehydrate aggregate rows for a safely resumed experiment."""
-    output = Path(output_dir)
-    manifest = read_run_manifest(output)
-    if manifest is None or "summary" not in manifest:
-        raise RuntimeError(f"Completed output has no summary to resume from: {output}")
-    statistical = pd.DataFrame(manifest.get("statistical_assessment", []))
-    records = []
-    for source_row in manifest["summary"]:
-        row = dict(source_row)
-        model = row.pop("Model")
-        p_value = None
-        if not statistical.empty and {"Model", "Metric", "PValue"}.issubset(
-            statistical.columns
-        ):
-            model_stats = statistical[
-                (statistical["Model"] == model) & (statistical["Metric"] == "accuracy")
-            ]
-            if not model_stats.empty:
-                p_value = float(model_stats.iloc[0]["PValue"])
-        records.append(
-            stamp_primary_metric(
-                {
-                    **dict(context),
-                    "model": model,
-                    "status": "success",
-                    "reason": "resumed",
-                    "output_dir": str(output),
-                    **row,
-                    **({"p_value": p_value} if p_value is not None else {}),
-                },
-                metrics,
+    """Rehydrate aggregate rows for a safely resumed fit from inventory records."""
+    if not records or not any(r.get("status") == "success" for r in records):
+        raise RuntimeError("Completed fit has no summary to resume from.")
+    resumed: list[dict[str, Any]] = []
+    for source in records:
+        if source.get("status") != "success":
+            resumed.append(
+                stamp_primary_metric({**dict(source), **dict(context)}, metrics)
             )
-        )
-    return records
+            continue
+        row = {
+            **dict(source),
+            **dict(context),
+            "status": "success",
+            "reason": "resumed",
+        }
+        resumed.append(stamp_primary_metric(row, metrics))
+    return resumed
 
 
 def write_run_status(root: str | Path, status: str) -> Path:

@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -83,24 +82,12 @@ def test_run_result_payload_stores_config_provenance_sample_ids_and_groups():
     assert "versions" in payload["meta"]
 
     predictions = result.get_predictions()
-    assert {
-        "SampleIndex",
-        "SampleID",
-        "Group",
-        "Subject",
-        "Session",
-        "Site",
-    }.issubset(predictions.columns)
+    assert {"SampleIndex", "SampleID", "Group", "Subject"}.issubset(predictions.columns)
+    assert "Session" not in predictions.columns
+    assert "Site" not in predictions.columns
     assert set(predictions["SampleID"]) == set(sample_ids)
     assert set(predictions["Group"]) == set(groups)
     assert set(predictions["Subject"]) == {"s0", "s1", "s2", "s3"}
-    assert set(predictions["Session"]) == {"visit1"}
-
-    splits = result.get_splits()
-    assert set(splits["Set"]) == {"train", "test"}
-    assert set(splits["SampleID"]) == set(sample_ids)
-    assert set(splits["Group"]) == set(groups)
-    assert {"Subject", "Session", "Site"}.issubset(splits.columns)
 
     ci = result.get_bootstrap_confidence_intervals(
         n_bootstraps=10,
@@ -623,30 +610,6 @@ def test_get_temporal_score_summary_1d_2d():
     assert set(m2_sum["TestTime"]) == {0.0, 1.0}
 
 
-def test_get_splits_with_metadata_flattening():
-    raw = {
-        "m": {
-            "splits": [
-                {
-                    "train_idx": [0],
-                    "train_sample_id": ["s0"],
-                    "train_metadata": {"sub": ["sub1"], "site": ["site1"]},
-                    "test_idx": [1],
-                    "test_sample_id": ["s1"],
-                    "test_metadata": {"sub": ["sub2"], "site": ["site1"]},
-                }
-            ]
-        }
-    }
-    result = ExperimentResult(raw)
-    splits = result.get_splits()
-
-    assert "sub" in splits.columns
-    assert "site" in splits.columns
-    assert splits.loc[splits["SampleID"] == "s0", "sub"].iloc[0] == "sub1"
-    assert splits.loc[splits["SampleID"] == "s1", "sub"].iloc[0] == "sub2"
-
-
 def test_summary_with_statistical_rows():
     raw = {
         "m": {
@@ -804,7 +767,6 @@ def test_result_error_paths(tmp_path):
     assert res_err.get_detailed_scores().empty
     assert res_err.get_temporal_score_summary().empty
     assert res_err.get_predictions().empty
-    assert res_err.get_splits().empty
     assert res_err.get_fit_diagnostics().empty
 
     # empty curves
@@ -821,22 +783,67 @@ def test_result_save_default_path():
     path.unlink()
 
 
-def test_result_export_writes_the_result_and_its_manifest(tmp_path):
+def test_result_tables_round_trip(tmp_path):
     X, y = _classification_data()
-    result = Experiment(_config()).run(X, y)
+    result = Experiment(_config()).run(X, y, feature_names=["left", "right"])
 
-    written = result.export(tmp_path / "export", config={"run": "test"})
+    tables = result.to_tables()
+    assert set(tables) == {"predictions", "folds", "importances", "stats"}
+    assert not tables["predictions"].empty
+    assert not tables["folds"].empty
+    assert not tables["importances"].empty
+    assert tables["stats"].empty
 
-    assert sorted(path.name for path in (tmp_path / "export").iterdir()) == [
-        "result.joblib",
-        "run_manifest.json",
-    ]
-    manifest = json.loads(Path(written["manifest"]).read_text())
-    assert manifest["status"] == "success"
-    assert manifest["config"] == {"run": "test"}
-    assert [row["Model"] for row in manifest["summary"]] == list(result.raw)
-    reloaded = ExperimentResult.load(written["result"])
+    for name, frame in tables.items():
+        if not frame.empty:
+            frame.to_parquet(tmp_path / f"{name}.parquet", index=False)
+
+    reloaded = ExperimentResult.from_tables(
+        pd.read_parquet(tmp_path / "predictions.parquet"),
+        pd.read_parquet(tmp_path / "folds.parquet"),
+        pd.read_parquet(tmp_path / "importances.parquet"),
+        config=result.config,
+        meta=result.meta,
+    )
+    pd.testing.assert_frame_equal(reloaded.summary(), result.summary())
     pd.testing.assert_frame_equal(reloaded.get_predictions(), result.get_predictions())
+    pd.testing.assert_frame_equal(
+        reloaded.get_detailed_scores(), result.get_detailed_scores()
+    )
+    pd.testing.assert_frame_equal(
+        reloaded.get_feature_importances(), result.get_feature_importances()
+    )
+    pd.testing.assert_frame_equal(
+        reloaded.get_fit_diagnostics(), result.get_fit_diagnostics()
+    )
+
+    # Fold artifacts, failed models, full-pipeline stats and time_axis round-trip;
+    # post-hoc stats rows stay out of raw statistical_assessment.
+    rich = make_synthetic_result(n_models=1, n_times=3)
+    rich.raw["broken"] = {"error": "boom", "status": "failed"}
+    rich_tables = rich.to_tables()
+    reloaded_rich = ExperimentResult.from_tables(
+        rich_tables["predictions"],
+        rich_tables["folds"],
+        rich_tables["importances"],
+        rich_tables["stats"],
+        meta=rich.meta,
+    )
+    assert reloaded_rich.raw["broken"]["error"] == "boom"
+    assert reloaded_rich.time_axis == rich.time_axis
+    assert not reloaded_rich.get_model_artifacts().empty
+    assert len(reloaded_rich.get_statistical_assessment()) == len(
+        rich.get_statistical_assessment()
+    )
+
+    posthoc_only = ExperimentResult.from_tables(
+        rich_tables["predictions"],
+        rich_tables["folds"],
+        rich_tables["importances"],
+        rich_tables["stats"].assign(Assessment="post-hoc"),
+        meta=rich.meta,
+    )
+    assert "statistical_assessment" not in posthoc_only.raw["model_1"]
 
 
 def test_redact_sensitive_nested_config():
@@ -972,7 +979,6 @@ def test_synthetic_result_accessor_columns():
         "get_detailed_scores": {"Model", "Fold", "Metric", "Value"},
         "get_temporal_score_summary": {"Model", "Metric", "Mean", "Std"},
         "get_predictions": {"Model", "Fold", "SampleID", "Subject", "y_true", "y_pred"},
-        "get_splits": {"Model", "Fold", "Set", "SampleID", "Subject"},
         "get_fit_diagnostics": {"Model", "Fold", "FitTime", "PredictTime", "TotalTime"},
         "get_confusion_matrices": {
             "Model",

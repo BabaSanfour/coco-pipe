@@ -40,6 +40,7 @@ from coco_pipe.report.decoding import (
 from tests.fixtures.synthetic_result import (
     make_synthetic_feature_metadata,
     make_synthetic_result,
+    make_synthetic_sweep,
 )
 
 
@@ -108,25 +109,33 @@ def test_decoding_report_renders_qc_result():
 
 
 def test_render_unit_reports_from_successful_records(tmp_path):
-    output_dir = tmp_path / "flat"
-    make_synthetic_result(n_models=1, n_times=1).save(output_dir / "result.joblib")
+    records = [
+        {
+            "status": "success",
+            "analysis_mode": "flat",
+            "target": "adhd",
+            "unit_name": "all",
+            "selection_mode": "baseline",
+            "fit": "eo/flat",
+        },
+        {
+            "status": "success",
+            "analysis_mode": "sensor",
+            "fit": "eo/sensor",
+        },
+    ]
+    sweep = make_synthetic_sweep(
+        tmp_path / "sweep",
+        {"eo/flat": make_synthetic_result(n_models=1, n_times=1)},
+        records,
+    )
+    reports_dir = tmp_path / "reports"
+    assert render_unit_reports(sweep, reports_dir) == []
+    assert not reports_dir.exists()
 
-    render_unit_reports(
-        [
-            {
-                "status": "success",
-                "analysis_mode": "flat",
-                "target": "adhd",
-                "unit_name": "all",
-                "selection_mode": "baseline",
-                "output_dir": str(output_dir),
-            },
-            {
-                "status": "success",
-                "analysis_mode": "sensor",
-                "output_dir": str(tmp_path / "sensor"),
-            },
-        ],
+    written = render_unit_reports(
+        sweep,
+        reports_dir,
         modes=["flat"],
         asset_urls={
             "plotly": "about:blank",
@@ -136,8 +145,8 @@ def test_render_unit_reports_from_successful_records(tmp_path):
         title_fn=lambda record: f"{record['target']} {record['unit_name']}",
     )
 
-    assert (output_dir / "report.html").exists()
-    assert not (tmp_path / "sensor" / "report.html").exists()
+    assert written == [reports_dir / "eo-flat.html"]
+    assert written[0].exists()
 
 
 def test_report_methods_append_their_sections_in_order():

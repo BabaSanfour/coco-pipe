@@ -990,11 +990,42 @@ class Experiment:
 
         est = clone(estimator)
 
-        meta_dict = None
-        if sample_metadata is not None:
-            meta_dict = {
-                col: sample_metadata[col].values for col in sample_metadata.columns
-            }
+        inferential_col = (
+            self._inferential_unit.capitalize()
+            if self._inferential_unit in {"subject", "session", "site"}
+            else (
+                None
+                if self._inferential_unit in {None, "sample", "epoch", "group"}
+                else self._inferential_unit
+            )
+        )
+        erasure_col = (
+            self.config.erasure.condition_column
+            if self.config.erasure.enabled
+            else None
+        )
+        meta_cols = (
+            list(
+                dict.fromkeys(
+                    c
+                    for c in (
+                        self.config.statistical_assessment.custom_unit_column,
+                        self.config.cv.score_by,
+                        self.config.cv.group_key,
+                        inferential_col,
+                        erasure_col,
+                    )
+                    if c is not None and c in sample_metadata
+                )
+            )
+            if sample_metadata is not None
+            else []
+        )
+        meta_dict = (
+            {col: sample_metadata[col].to_numpy() for col in meta_cols}
+            if meta_cols
+            else None
+        )
 
         fold_kwargs = {
             "metrics": self.config.get_all_evaluation_metrics(),
@@ -1012,11 +1043,7 @@ class Experiment:
             "force_serial": (n_jobs == 1),
             "sample_weight": sample_weight,
             "score_by": self.config.cv.score_by,
-            "erasure_condition_column": (
-                self.config.erasure.condition_column
-                if self.config.erasure.enabled
-                else None
-            ),
+            "erasure_condition_column": erasure_col,
             "keep_test_embeddings": self.config.keep_test_embeddings,
             "return_estimator": self.config.return_estimator,
         }
@@ -1042,15 +1069,7 @@ class Experiment:
             results = joblib.Parallel(n_jobs=n_jobs, verbose=self.config.verbose)(tasks)
 
         fold_scores = defaultdict(list)
-        f_idx, f_preds, f_est, f_imps, f_meta, f_splits, f_diags = (
-            [],
-            [],
-            [],
-            [],
-            [],
-            [],
-            [],
-        )
+        f_idx, f_preds, f_est, f_imps, f_meta, f_diags = [], [], [], [], [], []
         for res in results:
             f_idx.append(res["test_idx"])
             f_preds.append(res["preds"])
@@ -1058,7 +1077,6 @@ class Experiment:
                 f_est.append(res["estimator"])
             f_imps.append(res["importance"])
             f_meta.append(res.get("metadata", {}))
-            f_splits.append(res["split"])
             f_diags.append(res.get("diagnostics", {}))
             for m, s in res["scores"].items():
                 fold_scores[m].append(s)
@@ -1091,7 +1109,6 @@ class Experiment:
             "indices": f_idx,
             "importances": agg_imp,
             "metadata": f_meta,
-            "splits": f_splits,
             "diagnostics": f_diags,
         }
         if f_est:
@@ -1225,6 +1242,14 @@ class Experiment:
                     "sample_metadata."
                 )
             meta[condition] = meta[condition.capitalize()]
+
+        custom_unit = self.config.statistical_assessment.custom_unit_column
+        if (
+            custom_unit is not None
+            and custom_unit not in meta.columns
+            and custom_unit.capitalize() in meta.columns
+        ):
+            meta[custom_unit] = meta[custom_unit.capitalize()]
 
         # Validation: Grouped strategies with only 1 group will fail in sklearn
         if has_grouped_cv:

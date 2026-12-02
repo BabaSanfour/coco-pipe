@@ -370,14 +370,16 @@ def fit_and_score_fold(
     predict_time = time.perf_counter() - predict_start
     captured_warnings.extend(warning_records_to_dict("predict", warning_records))
 
+    pred_metadata = metadata_slice(sample_metadata, test_idx)
     fold_data = {
         "sample_index": test_idx,
         "sample_id": sample_ids[test_idx],
         "group": test_groups,
-        "sample_metadata": metadata_slice(sample_metadata, test_idx),
         "y_true": y_test,
         "y_pred": y_pred,
     }
+    if pred_metadata:
+        fold_data["sample_metadata"] = pred_metadata
 
     # 3. Predict probabilities
     if spec.supports_proba:
@@ -492,16 +494,6 @@ def fit_and_score_fold(
         "scores": scores,
         "importance": imp,
         "metadata": meta,
-        "split": {
-            "train_idx": train_idx,
-            "test_idx": test_idx,
-            "train_sample_id": sample_ids[train_idx],
-            "test_sample_id": sample_ids[test_idx],
-            "train_group": groups[train_idx] if groups is not None else None,
-            "test_group": groups[test_idx] if groups is not None else None,
-            "train_metadata": metadata_slice(sample_metadata, train_idx),
-            "test_metadata": metadata_slice(sample_metadata, test_idx),
-        },
         "diagnostics": {
             "fit_time": fit_time,
             "predict_time": predict_time,
@@ -971,22 +963,8 @@ def metadata_slice(
     metadata_dict: dict[str, np.ndarray] | None,
     indices: np.ndarray,
 ) -> dict[str, list[Any]] | None:
-    """
-    Slicing of pre-converted metadata.
-
-    Parameters
-    ----------
-    metadata_dict : dict, optional
-        Dictionary of numpy arrays.
-    indices : np.ndarray
-        Indices to select.
-
-    Returns
-    -------
-    dict, optional
-        Slicing result as a serializable dictionary of lists.
-    """
-    if metadata_dict is None:
+    """Slice pre-converted sample metadata arrays at *indices*."""
+    if not metadata_dict:
         return None
     return {k: v[indices].tolist() for k, v in metadata_dict.items()}
 

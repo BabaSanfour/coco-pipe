@@ -1,7 +1,13 @@
 from __future__ import annotations
 
-import numpy as np
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
 
+import numpy as np
+import pandas as pd
+
+from coco_pipe.decoding.pipeline import Sweep
 from coco_pipe.decoding.result import ExperimentResult
 
 
@@ -66,7 +72,6 @@ def make_synthetic_result(
         ]
 
         predictions = []
-        splits = []
         fold_size = max(2, n_samples // n_folds)
         for fold in range(n_folds):
             start = fold * fold_size
@@ -76,31 +81,6 @@ def make_synthetic_result(
             indices = np.arange(start, stop)
             if len(indices) == 0:
                 continue
-            train_indices = np.setdiff1d(np.arange(n_samples), indices)
-            splits.append(
-                {
-                    "train_idx": train_indices,
-                    "train_sample_id": np.array(
-                        [f"S{idx:03d}" for idx in train_indices]
-                    ),
-                    "train_group": np.array([f"G{idx % 4}" for idx in train_indices]),
-                    "train_metadata": {
-                        "Subject": np.array(
-                            [f"sub-{idx % 5:02d}" for idx in train_indices]
-                        ),
-                        "Session": np.array(["ses-01"] * len(train_indices)),
-                        "Site": np.array([f"site-{idx % 2}" for idx in train_indices]),
-                    },
-                    "test_idx": indices,
-                    "test_sample_id": np.array([f"S{idx:03d}" for idx in indices]),
-                    "test_group": np.array([f"G{idx % 4}" for idx in indices]),
-                    "test_metadata": {
-                        "Subject": np.array([f"sub-{idx % 5:02d}" for idx in indices]),
-                        "Session": np.array(["ses-01"] * len(indices)),
-                        "Site": np.array([f"site-{idx % 2}" for idx in indices]),
-                    },
-                }
-            )
             y_true = indices % n_classes
             flips = rng.random(len(indices)) < (0.20 - 0.03 * model_idx)
             y_pred = y_true.copy()
@@ -186,7 +166,6 @@ def make_synthetic_result(
                 },
             },
             "predictions": predictions,
-            "splits": splits,
             "diagnostics": [
                 {
                     "fit_time": 0.10 + 0.02 * fold + 0.01 * model_idx,
@@ -260,3 +239,23 @@ def make_synthetic_result(
         },
         time_axis=time_axis,
     )
+
+
+def make_synthetic_sweep(
+    root: str | Path,
+    fit_results: Mapping[str, ExperimentResult],
+    rows: Sequence[Mapping[str, Any]],
+) -> Sweep:
+    """Write run-level Parquet tables for *fit_results* and return a ``Sweep``."""
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    by_table: dict[str, list[pd.DataFrame]] = {}
+    for fit_id, result in fit_results.items():
+        for name, frame in result.to_tables().items():
+            if not frame.empty:
+                by_table.setdefault(name, []).append(frame.assign(fit=fit_id))
+    for name, frames in by_table.items():
+        pd.concat(frames, ignore_index=True, sort=False).to_parquet(
+            root / f"{name}.parquet", index=False
+        )
+    return Sweep(root, pd.DataFrame(list(rows)), "SUCCESS")

@@ -39,7 +39,6 @@ from .persistence import (
     completed_for_config,
     config_hash,
     load_completed_result_records,
-    read_run_manifest,
     redact_sensitive,
     resolve_primary_metric_name,
     stamp_primary_metric,
@@ -135,7 +134,6 @@ __all__ = [
     "permute_labels_within_strata",
     "prepare_target",
     "rank_average",
-    "read_run_manifest",
     "read_sweep",
     "redact_sensitive",
     # Model Discovery & Metadata

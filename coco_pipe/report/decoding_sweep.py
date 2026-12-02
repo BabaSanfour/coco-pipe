@@ -21,7 +21,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from coco_pipe.decoding import ExperimentResult, stamp_primary_metric
+from coco_pipe.decoding import (
+    ExperimentResult,
+    Sweep,
+    stamp_primary_metric,
+)
 from coco_pipe.decoding.stats import benjamini_hochberg, paired_prediction_test
 from coco_pipe.io.units import split_unit_sensor
 from coco_pipe.viz import (
@@ -99,10 +103,13 @@ class ResultCollection:
     summary: pd.DataFrame
 
     def result(self, key: tuple[Any, ...]) -> Any:
-        """Return the result for ``key``, loading it if only its path is held."""
+        """Return the result for ``key``, loading it lazily if needed."""
         value = self.results[key]
+        if isinstance(value, tuple):
+            sweep, fit = value
+            return sweep.result(fit)
         if isinstance(value, (str, Path)):
-            value = ExperimentResult.load(value)
+            return ExperimentResult.load(value)
         return value
 
     def filter(self, **criteria: Any) -> ResultCollection:
@@ -150,13 +157,17 @@ def collect_results(
         if missing:
             raise ValueError(f"Result context is missing axis fields: {missing}")
         key = tuple(context[name] for name in axes)
+        is_sweep_fit = (
+            isinstance(source, tuple)
+            and len(source) == 2
+            and isinstance(source[0], Sweep)
+        )
+        source_id = f"{source[0].root}:{source[1]}" if is_sweep_fit else str(source)
         if key in contexts:
-            previous = contexts[key].get("_source")
-            current = str(source)
-            if previous == current:
+            if contexts[key].get("_source") == source_id:
                 continue
             raise ValueError(f"Duplicate result key {key!r} has multiple sources.")
-        context["_source"] = str(source)
+        context["_source"] = source_id
         contexts[key] = context
         try:
             # Duck-type on ``summary()`` so already-loaded, in-memory result-like
@@ -165,10 +176,11 @@ def collect_results(
                 hasattr(source, "summary") and callable(source.summary)
             ):
                 result, source_path = source, None
+            elif is_sweep_fit:
+                sweep, fit = source
+                result, source_path = sweep.result(str(fit)), str(fit)
             else:
                 path = Path(source).expanduser()
-                if path.is_dir():
-                    path = path / "result.joblib"
                 result, source_path = ExperimentResult.load(path), str(path)
 
             summary = pd.DataFrame(result.summary())
@@ -698,13 +710,14 @@ def make_experiment_results_report(
 def collect_mode_results(
     mode_frame: pd.DataFrame,
     *,
+    sweep: Sweep | None = None,
     context_columns: Sequence[str] = DEFAULT_MODE_RESULT_CONTEXT_COLUMNS,
 ) -> ResultCollection | None:
     """Collect the successful results of a sweep result frame, without loading them."""
-    if "output_dir" not in mode_frame.columns:
+    if sweep is None or "fit" not in mode_frame.columns:
         return None
     successful = split_by_status(mode_frame)[0]
-    successful = successful[successful["output_dir"].notna()].copy()
+    successful = successful[successful["fit"].notna()].copy()
     if successful.empty:
         return None
     context = [
@@ -714,18 +727,18 @@ def collect_mode_results(
     ]
     if not context:
         return None
-    results: dict[tuple[Any, ...], Path] = {}
+    results: dict[tuple[Any, ...], Any] = {}
     contexts: dict[tuple[Any, ...], dict[str, Any]] = {}
-    unique = successful[[*context, "output_dir"]].drop_duplicates()
+    unique = successful[[*context, "fit"]].drop_duplicates()
     for row in unique.to_dict("records"):
         key = tuple(row[column] for column in context)
-        source = Path(str(row["output_dir"])) / "result.joblib"
+        fit_id = str(row["fit"])
         if key in results:
             raise ValueError(f"Duplicate result key {key!r} has multiple sources.")
-        results[key] = source
+        results[key] = (sweep, fit_id)
         contexts[key] = {
             **{column: row[column] for column in context},
-            "_source": str(source),
+            "_source": fit_id,
         }
     # The frame already holds each unit's summary rows: the saved results are
     # only read when a section draws from one.
@@ -739,6 +752,7 @@ def best_result_tabs(
     frame: pd.DataFrame,
     primary_metric: str,
     *,
+    sweep: Sweep | None = None,
     group_columns: Sequence[str] = DEFAULT_BEST_RESULT_GROUP_COLUMNS,
     context_columns: Sequence[str] = DEFAULT_MODE_RESULT_CONTEXT_COLUMNS,
     feature_metadata: pd.DataFrame | None = None,
@@ -753,12 +767,12 @@ def best_result_tabs(
         primary_metric,
         tie_breakers=PRIMARY_TIE_BREAKERS,
     )
-    if ranked.empty or "output_dir" not in ranked:
+    if ranked.empty or sweep is None or "fit" not in ranked:
         return None
-    top = ranked[ranked["output_dir"].notna()].head(limit)
+    top = ranked[ranked["fit"].notna()].head(limit)
     if top.empty:
         return None
-    collection = collect_mode_results(top, context_columns=context_columns)
+    collection = collect_mode_results(top, sweep=sweep, context_columns=context_columns)
     if collection is None:
         return None
     return build_result_tabs(
@@ -772,6 +786,7 @@ def best_result_tabs(
 def hp_tuning_section(
     frame: pd.DataFrame,
     *,
+    sweep: Sweep | None = None,
     primary_metric: str = "primary_metric",
     feature_metadata: pd.DataFrame | None = None,
     title: str = "Hyperparameter Tuning",
@@ -788,6 +803,7 @@ def hp_tuning_section(
     diagnostics = best_result_tabs(
         frame,
         primary_metric,
+        sweep=sweep,
         feature_metadata=feature_metadata,
         sections=("tuning",),
         limit=limit,
@@ -1099,6 +1115,7 @@ def feature_selection_section(
     frame: pd.DataFrame,
     *,
     feature_metadata: pd.DataFrame | None,
+    sweep: Sweep | None = None,
     baseline_label: str = "baseline",
     selection_title: str = "Feature-Selection Diagnostics",
 ) -> Section | None:
@@ -1166,6 +1183,7 @@ def feature_selection_section(
     diagnostics = best_result_tabs(
         selected,
         "primary_metric",
+        sweep=sweep,
         feature_metadata=feature_metadata,
         sections=("features",),
     )
@@ -1184,10 +1202,11 @@ def flat_section(
     kind: str,
     title_prefix: str,
     group_by: tuple[str, ...],
+    sweep: Sweep | None = None,
     **axis_kwargs: Any,
 ) -> Any:
     """Build comparison and diagnostics tabs for flat decoding units."""
-    collection = collect_mode_results(mode_frame)
+    collection = collect_mode_results(mode_frame, sweep=sweep)
     if collection is None:
         return None
 
@@ -1222,11 +1241,12 @@ def sensor_section(
     *,
     scope_label: str,
     montage: str = "colin27_1020",
+    sweep: Sweep | None = None,
     **kwargs: Any,
 ) -> Any:
     """Build sensor-level comparison views and optional topomap."""
     _ = kwargs
-    collection = collect_mode_results(mode_frame)
+    collection = collect_mode_results(mode_frame, sweep=sweep)
     if collection is None:
         return None
 
@@ -1269,7 +1289,7 @@ def sensor_section(
             sort=False,
         ).filter(lambda group: group["unit_name"].dropna().nunique() >= 3)
     if not topomap_source.empty and topomap_source["unit_name"].dropna().nunique() >= 3:
-        topomap_collection = collect_mode_results(topomap_source)
+        topomap_collection = collect_mode_results(topomap_source, sweep=sweep)
         if topomap_collection is not None:
             sensors = list(dict.fromkeys(str(v) for v in topomap_source["unit_name"]))
             topomap = build_comparison_section(
@@ -1293,11 +1313,12 @@ def grouped_section(
     kind: str,
     title_prefix: str,
     group_by: tuple[str, ...],
+    sweep: Sweep | None = None,
     **axis_kwargs: Any,
 ) -> Any:
     """Build a grouped taxonomy comparison over an existing sweep frame."""
     axis_kwargs.pop("feature_metadata", None)
-    collection = collect_mode_results(mode_frame)
+    collection = collect_mode_results(mode_frame, sweep=sweep)
     if collection is None or (group_col == "family" and "family" not in mode_frame):
         return None
 
@@ -1321,6 +1342,7 @@ def descriptor_section(
     kind: str,
     title_prefix: str,
     group_by: tuple[str, ...],
+    sweep: Sweep | None = None,
     descriptor_family: Mapping[str, str] | None = None,
     include_sensor: bool = False,
     **axis_kwargs: Any,
@@ -1351,6 +1373,7 @@ def descriptor_section(
     diagnostics = best_result_tabs(
         mode_frame,
         "primary_metric",
+        sweep=sweep,
         feature_metadata=feature_metadata,
         sections="compact",
     )
@@ -1414,7 +1437,15 @@ def paired_delta_vs_baseline(
                     **{
                         f"{prefix}{field}": source.get(field)
                         for prefix, source in (("", row), ("baseline_", baseline_row))
-                        for field in ("model", "output_dir", "primary_metric_name")
+                        for field in (
+                            "model",
+                            "output_dir",
+                            "primary_metric_name",
+                            "fit",
+                            "source_run",
+                        )
+                        if field in ("model", "output_dir", "primary_metric_name")
+                        or field in source
                     },
                 }
             )
@@ -1430,14 +1461,16 @@ def _lookup_key(keys: Sequence[Any]) -> tuple[Any, ...]:
 def add_paired_prediction_tests(
     delta_frame: pd.DataFrame,
     *,
+    sweeps: Sweep | Mapping[str, Sweep] | None = None,
     unit: str = "group",
     n_permutations: int = 1000,
     random_state: int = 0,
 ) -> pd.DataFrame:
     """Attach a paired permutation p-value to each challenger-vs-baseline delta.
 
-    Reads both runs' saved predictions (from the ``result.joblib`` of
-    ``output_dir`` and ``baseline_output_dir``) and runs
+    Reads both runs' saved predictions from *sweeps* using each row's ``fit``
+    and ``baseline_fit`` ids (keyed by ``source_run`` / ``baseline_source_run``
+    when *sweeps* is a mapping) and runs
     :func:`~coco_pipe.decoding.stats.paired_prediction_test` on the primary
     metric, swapping models within *unit*. p-values are BH-corrected across the
     rows. A row whose predictions are missing or do not cover the same samples
@@ -1446,21 +1479,32 @@ def add_paired_prediction_tests(
     if delta_frame.empty:
         return delta_frame
     frame = delta_frame.copy()
-    cache: dict[Path, pd.DataFrame] = {}
 
-    def predictions(output_dir: Any, model: Any) -> pd.DataFrame:
-        path = Path(str(output_dir)) / "result.joblib"
-        if path not in cache:
-            cache[path] = ExperimentResult.load(path).get_predictions()
-        table = cache[path]
+    def _model_predictions(fit: Any, model: Any, source_run: Any) -> pd.DataFrame:
+        sweep = (
+            sweeps
+            if isinstance(sweeps, Sweep)
+            else (
+                sweeps.get(str(source_run))
+                if isinstance(sweeps, Mapping) and source_run is not None
+                else None
+            )
+        )
+        if sweep is None or not isinstance(fit, str) or not fit:
+            raise ValueError("Missing sweep or fit id for paired prediction test.")
+        table = sweep.predictions(pd.DataFrame([{"fit": fit, "status": "success"}]))
         return table[table["Model"] == model] if "Model" in table else table
 
     p_values, notes = [], []
     for row in frame.to_dict("records"):
         try:
             result = paired_prediction_test(
-                predictions(row["output_dir"], row["model"]),
-                predictions(row["baseline_output_dir"], row["baseline_model"]),
+                _model_predictions(row.get("fit"), row["model"], row.get("source_run")),
+                _model_predictions(
+                    row.get("baseline_fit"),
+                    row["baseline_model"],
+                    row.get("baseline_source_run"),
+                ),
                 metric=str(row["primary_metric_name"]),
                 unit=unit,
                 n_permutations=n_permutations,
@@ -1613,6 +1657,7 @@ def build_foundation_comparison_sections(
     report: Report,
     frame: pd.DataFrame,
     *,
+    sweep: Sweep | None = None,
     group_by: tuple[str, ...] = ("condition", "target"),
     per_result_sections: str | Sequence[str] = "compact",
 ) -> None:
@@ -1622,17 +1667,17 @@ def build_foundation_comparison_sections(
     artifacts, renders linear-probe bars, a training-mode heatmap, a metric
     matrix and a spread plot, then the coco-pipe per-result diagnostics tabs.
     """
-    required = {"status", "output_dir", "model_key", "train_mode", "target"}
-    if not required.issubset(frame.columns):
+    required = {"status", "fit", "model_key", "train_mode", "target"}
+    if sweep is None or not required.issubset(frame.columns):
         gap = Section("Performance Figures")
         gap.add_markdown(
-            "Foundation results are missing the context or output paths required "
+            "Foundation results are missing the context or sweep required "
             "for coco-pipe comparison figures."
         )
         report.add_section(gap)
         return
 
-    success = frame[(frame["status"] == "success") & frame["output_dir"].notna()].copy()
+    success = frame[(frame["status"] == "success") & frame["fit"].notna()].copy()
     context_columns = [
         column
         for column in ("condition", "target", "model_key", "train_mode")
@@ -1642,12 +1687,12 @@ def build_foundation_comparison_sections(
         success["model_key"].astype(str) + " · " + success["train_mode"].astype(str)
     )
     context_columns.append("unit")
-    unique = success[[*context_columns, "output_dir"]].drop_duplicates()
+    unique = success[[*context_columns, "fit"]].drop_duplicates()
     collection = collect_results(
         [
             (
                 {column: row[column] for column in context_columns},
-                Path(str(row["output_dir"])) / "result.joblib",
+                (sweep, str(row["fit"])),
             )
             for row in unique.to_dict("records")
         ],
@@ -1819,6 +1864,7 @@ def build_classical_mode_elements(
     scope_label: str,
     feature_metadata: pd.DataFrame | None,
     *,
+    sweep: Sweep | None = None,
     section_builders: Mapping[str, Callable[..., Any]] | None = None,
 ) -> list[Any]:
     """Build the per-mode result table plus its taxonomy comparison element."""
@@ -1874,6 +1920,7 @@ def build_classical_mode_elements(
         builder_kwargs: dict[str, Any] = {
             "scope_label": scope_label,
             "feature_metadata": feature_metadata,
+            "sweep": sweep,
         }
         if (
             analysis_modes[0] in {"descriptor", "descriptor_sensor"}
@@ -1898,6 +1945,7 @@ def build_classical_taxonomy_sections(
     report: Report,
     frame: pd.DataFrame,
     *,
+    sweep: Sweep | None = None,
     feature_metadata: pd.DataFrame | None = None,
     section_builders: Mapping[str, Callable[..., Any]] | None = None,
     mode_titles: Mapping[str, str] | None = None,
@@ -1958,11 +2006,12 @@ def build_classical_taxonomy_sections(
                 analysis_modes,
                 scope_label,
                 feature_metadata,
+                sweep=sweep,
                 section_builders=section_builders,
             ):
                 section.add_element(element)
         fs_section = feature_selection_section(
-            scope_frame, feature_metadata=feature_metadata
+            scope_frame, feature_metadata=feature_metadata, sweep=sweep
         )
         if fs_section is not None:
             section.add_element(fs_section)
@@ -2109,6 +2158,7 @@ def make_head_to_head_report(
     comparison_frame: pd.DataFrame,
     *,
     baseline_family: str,
+    sweeps: Sweep | Mapping[str, Sweep] | None = None,
     group_columns: Sequence[str] = ("scope", "target"),
     title: str,
     table_title: str = "Descriptors vs. Embeddings vs. Linear Probe",
@@ -2244,7 +2294,9 @@ def make_head_to_head_report(
             compatible_lookup=compatible_lookup,
         )
         delta_frame = add_paired_prediction_tests(
-            delta_frame, n_permutations=paired_test_permutations
+            delta_frame,
+            sweeps=sweeps,
+            n_permutations=paired_test_permutations,
         )
         if not delta_frame.empty:
             delta_section = build_comparison_section(
@@ -2290,6 +2342,7 @@ _CLASSICAL_LEADERBOARDS = (
 def make_decoding_report(
     records: Iterable[Mapping[str, Any]],
     *,
+    sweep: Sweep | None = None,
     title: str = "Classical Decoding",
     dataset_name: str = "dataset",
     strategy_note: str | None = None,
@@ -2319,6 +2372,7 @@ def make_decoding_report(
     """
     domain_body = body or partial(
         build_classical_taxonomy_sections,
+        sweep=sweep,
         feature_metadata=feature_metadata,
         section_builders=section_builders,
         scope_order=scope_order,
@@ -2327,7 +2381,9 @@ def make_decoding_report(
     def _body(report: Report, body_frame: pd.DataFrame) -> None:
         domain_body(report, body_frame)
         if include_hp_tuning:
-            tuning = hp_tuning_section(body_frame, feature_metadata=feature_metadata)
+            tuning = hp_tuning_section(
+                body_frame, sweep=sweep, feature_metadata=feature_metadata
+            )
             if tuning is not None:
                 report.add_section(tuning)
 

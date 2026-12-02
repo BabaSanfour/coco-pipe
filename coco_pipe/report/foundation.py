@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
@@ -17,6 +17,9 @@ from .decoding_sweep import (
     make_decoding_sweep_report,
 )
 from .elements import TableElement
+
+if TYPE_CHECKING:
+    from coco_pipe.decoding import Sweep
 
 _FOUNDATION_STRATEGY_NOTE = (
     "Linear probes are treated as the primary foundation comparison; full "
@@ -149,6 +152,7 @@ def make_foundation_embedding_report(
 def make_foundation_decoding_report(
     records: Iterable[Mapping[str, Any]],
     *,
+    sweep: Sweep | None = None,
     capability_records: Iterable[Mapping[str, Any]] = (),
     title: str = "Foundation Model Decoding",
     dataset_name: str = "dataset",
@@ -174,6 +178,7 @@ def make_foundation_decoding_report(
     capability_section = build_capability_matrix_section(capability_records)
     comparison_body = partial(
         build_foundation_comparison_sections,
+        sweep=sweep,
         group_by=group_by,
         per_result_sections=per_result_sections,
     )
@@ -181,7 +186,7 @@ def make_foundation_decoding_report(
     def _body(report: Report, body_frame: pd.DataFrame) -> None:
         comparison_body(report, body_frame)
         if include_hp_tuning:
-            tuning = hp_tuning_section(body_frame)
+            tuning = hp_tuning_section(body_frame, sweep=sweep)
             if tuning is not None:
                 report.add_section(tuning)
 

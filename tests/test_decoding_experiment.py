@@ -180,14 +180,15 @@ def test_grouped_cv_keeps_groups_apart():
         n_jobs=1,
     )
     result = Experiment(config).run(X, y, groups=groups)
-    for split in result.raw["lr"]["splits"]:
-        assert set(groups[split["train_idx"]]).isdisjoint(groups[split["test_idx"]])
-    # without sample_metadata, the groups become the subjects
+    assert "splits" not in result.raw["lr"]
+    fold_groups = [set(groups[idx]) for idx in result.raw["lr"]["indices"]]
+    assert len(fold_groups) == 5 and all(len(g) == 1 for g in fold_groups)
+    assert len(set().union(*fold_groups)) == 5
     predictions = result.get_predictions()
     np.testing.assert_array_equal(
-        predictions.sort_values("SampleIndex")["Subject"], groups
+        predictions.sort_values("SampleIndex")["Group"], groups
     )
-    assert (predictions["Session"] == "01").all()
+    assert "Session" not in predictions.columns
 
 
 def test_temporal_decoders():
