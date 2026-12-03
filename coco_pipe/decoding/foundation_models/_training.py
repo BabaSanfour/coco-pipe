@@ -9,6 +9,8 @@ import torch.nn.functional as F
 from skorch import NeuralNetClassifier, NeuralNetRegressor
 from skorch.utils import TeeGenerator
 
+from ._base import autocast_context
+
 
 class FocalLoss(torch.nn.Module):
     """Cross-entropy that down-weights the samples a model already gets right.
@@ -130,11 +132,22 @@ class _SampleWeightedLoss:
         return (weight * loss).mean()
 
 
-class Classifier(_SampleWeightedLoss, NeuralNetClassifier):
+class _MixedPrecision:
+    """Run forward passes under autocast; losses and optimizer stay fp32."""
+
+    precision: str = "fp32"
+
+    def infer(self, x, **fit_params):
+        with autocast_context(self.device, self.precision):
+            y_pred = super().infer(x, **fit_params)
+        return y_pred.float() if isinstance(y_pred, torch.Tensor) else y_pred
+
+
+class Classifier(_MixedPrecision, _SampleWeightedLoss, NeuralNetClassifier):
     """A skorch classifier that takes sample weights."""
 
 
-class Regressor(_SampleWeightedLoss, NeuralNetRegressor):
+class Regressor(_MixedPrecision, _SampleWeightedLoss, NeuralNetRegressor):
     """A skorch regressor that takes sample weights."""
 
 

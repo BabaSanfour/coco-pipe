@@ -250,6 +250,11 @@ dropouts included, and the attention dropout that torch's
 ``MultiheadAttention`` (CBraMod, LUNA) keeps as a number. Stochastic depth is
 left as it is. REVE has no dropout and refuses it.
 
+On CUDA, backend loading enables TF32 matmuls, and
+``TrainerConfig(precision="bf16")`` runs training and inference forward passes
+under ``bfloat16`` autocast while keeping losses and the optimizer in ``fp32``
+(the default is ``"fp32"``; ``precision`` has no effect on CPU).
+
 With ``ExperimentConfig(keep_test_embeddings=True)``, each outer fold keeps the
 embeddings of its test windows, from its fine-tuned weights
 (``FoundationClassifier.transform``), with its predictions;

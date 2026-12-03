@@ -6,6 +6,7 @@ from coco_pipe.decoding._specs import SignalMetadata
 from coco_pipe.decoding.foundation_models import (
     FoundationEmbeddingExtractor,
     check_capability,
+    clear_frozen_embedding_cache,
     normalize_channel_names,
 )
 from coco_pipe.decoding.registry import get_foundation_model_spec
@@ -98,7 +99,9 @@ def test_labram_capability_needs_known_channels():
     assert known.status == "available"
 
 
-def test_prepare_backend_and_adapt_paths():
+def test_prepare_backend_and_adapt_paths(monkeypatch):
+    import mne
+
     from coco_pipe.decoding.foundation_models._prepare import prepare_backend
 
     # 1. ValueError on invalid ndim
@@ -117,23 +120,40 @@ def test_prepare_backend_and_adapt_paths():
             ch_names=[f"ch{i}" for i in range(19)],
         )
 
-    # 2. Resampling path in PreparedBackend.adapt()
-    X = np.zeros((2, 19, 100), dtype=np.float32)
-    ch19 = [f"ch{i}" for i in range(19)]
+    # 2. Resampling path in PreparedBackend.adapt(), with cache reuse and row order
+    rng = np.random.default_rng(0)
+    X = rng.normal(scale=20.0, size=(3, 4, 100)).astype(np.float32)
+    ch4 = [f"ch{i}" for i in range(4)]
     fake_model = FakeFoundationModel()
     prepared = prepare_backend(
         "cbramod",
         X,
         sfreq=100.0,
-        ch_names=ch19,
+        ch_names=ch4,
         model=fake_model,
     )
     assert prepared.source_sfreq == 100.0
     assert prepared.target_sfreq == 200.0
 
-    adapted = prepared.adapt(X)
+    calls = 0
+    real_resample = mne.filter.resample
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_resample(*args, **kwargs)
+
+    monkeypatch.setattr(mne.filter, "resample", counted)
+    clear_frozen_embedding_cache()
+    fresh = prepared.adapt(X)
     # 100 samples at 100 Hz resampled to 200 Hz -> 200 samples
-    assert adapted.shape[-1] == 200
+    assert fresh.shape == (3, 4, 200)
+    assert fresh.dtype == np.float32
+    # cached: the same values, each window resampled once, in any row order
+    np.testing.assert_array_equal(prepared.adapt(X, cache=True), fresh)
+    order = [2, 0, 1]
+    np.testing.assert_array_equal(prepared.adapt(X[order], cache=True), fresh[order])
+    assert calls == 2
 
     # 3. Fallback channel_adaptation when backend doesn't have get_channel_adaptation
     # FakeFoundationModel has no get_channel_adaptation

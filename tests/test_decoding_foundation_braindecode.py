@@ -170,7 +170,14 @@ def test_fit_predict_and_reset_head(offline):
     assert backend.predict_proba(X).shape == (4, 2)
 
     backend.reset_head(3)
-    backend.fit(X, np.array([0, 1, 2, 0]), max_epochs=1, validation_fraction=0.0)
+    backend.fit(
+        X,
+        np.array([0, 1, 2, 0]),
+        max_epochs=1,
+        validation_fraction=0.0,
+        precision="bf16",
+    )
+    assert backend.predict(X).shape == (4,)
     assert backend.predict_proba(X).shape == (4, 3)
 
 

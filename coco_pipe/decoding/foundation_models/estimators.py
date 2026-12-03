@@ -14,7 +14,7 @@ from sklearn.utils.metadata_routing import AutoRequestMixin
 from sklearn.utils.validation import check_is_fitted
 
 from ._channels import normalize_channel_names
-from ._prepare import prepare_backend
+from ._prepare import _ADAPT_CACHE, prepare_backend
 
 # The embeddings of one frozen backbone, by window content: each fold of a
 # cross-validation, and each head on that backbone, embeds a window once instead
@@ -24,8 +24,9 @@ _FROZEN_EMBEDDING_CACHE: dict[str, Any] = {"fingerprint": None, "rows": {}}
 
 
 def clear_frozen_embedding_cache() -> None:
-    """Empty the shared frozen-backbone embedding cache."""
+    """Empty the shared frozen-backbone embedding and adapted-window caches."""
     _FROZEN_EMBEDDING_CACHE.update(fingerprint=None, rows={})
+    _ADAPT_CACHE.update(rates=None, rows={})
 
 
 def _trained_state(module: Any) -> dict[str, Any]:
@@ -122,7 +123,7 @@ class FrozenBackboneTransformer(BaseEstimator, TransformerMixin):
 
     def transform(self, X: np.ndarray) -> np.ndarray:
         check_is_fitted(self)
-        adapted = self.prepared_.adapt(X)
+        adapted = self.prepared_.adapt(X, cache=True)
         if not self.cache_embeddings:
             values = np.asarray(self.backend_.transform(adapted))
             return values.reshape(len(values), -1)
@@ -276,7 +277,7 @@ class FoundationClassifier(AutoRequestMixin, ClassifierMixin, BaseEstimator):
         self.backend_ = self.prepared_.backend
         trainer = dict(self.trainer or {})
         self.backend_.fit(
-            self.prepared_.adapt(X),
+            self.prepared_.adapt(X, cache=True),
             # the network's outputs are classes_ in order: train on their indices
             np.searchsorted(self.classes_, y),
             groups=groups,
@@ -296,6 +297,7 @@ class FoundationClassifier(AutoRequestMixin, ClassifierMixin, BaseEstimator):
             focal_gamma=trainer.get("focal_gamma"),
             probe_epochs=trainer.get("probe_epochs", 0),
             probe_lr=trainer.get("probe_lr"),
+            precision=trainer.get("precision", "fp32"),
         )
         self.checkpoint_path_ = None
         checkpoint = dict(self.checkpoints or {})
@@ -365,12 +367,14 @@ class FoundationClassifier(AutoRequestMixin, ClassifierMixin, BaseEstimator):
 
     def predict(self, X: np.ndarray) -> np.ndarray:
         check_is_fitted(self)
-        indices = np.asarray(self.backend_.predict(self.prepared_.adapt(X)))
+        indices = np.asarray(self.backend_.predict(self.prepared_.adapt(X, cache=True)))
         return self.classes_[indices]
 
     def predict_proba(self, X: np.ndarray) -> np.ndarray:
         check_is_fitted(self)
-        return np.asarray(self.backend_.predict_proba(self.prepared_.adapt(X)))
+        return np.asarray(
+            self.backend_.predict_proba(self.prepared_.adapt(X, cache=True))
+        )
 
     def transform(self, X: np.ndarray) -> np.ndarray:
         """Return the window embeddings of the fitted backbone.
@@ -382,7 +386,9 @@ class FoundationClassifier(AutoRequestMixin, ClassifierMixin, BaseEstimator):
         those of its test rows.
         """
         check_is_fitted(self)
-        values = np.asarray(self.backend_.transform(self.prepared_.adapt(X)))
+        values = np.asarray(
+            self.backend_.transform(self.prepared_.adapt(X, cache=True))
+        )
         return values.reshape(len(values), -1)
 
     def release_memory(self) -> None:

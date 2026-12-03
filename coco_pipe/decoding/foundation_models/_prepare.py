@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -13,6 +14,12 @@ from ..registry import get_foundation_model_spec
 from ._loader import load
 
 __all__ = ["PreparedBackend", "prepare_backend"]
+
+# Resampled windows for one (source_sfreq, target_sfreq) pair, by window
+# content: each fold, seed, fit and predict resamples a window once instead of
+# on every call. Another rate pair replaces it, so the cache holds one pair at
+# a time.
+_ADAPT_CACHE: dict[str, Any] = {"rates": None, "rows": {}}
 
 
 @dataclass
@@ -26,20 +33,47 @@ class PreparedBackend:
     ch_names: list[str]
     model_n_times: int
 
-    def adapt(self, X: np.ndarray) -> np.ndarray:
-        """Convert values to float32 and resample to the model rate."""
-        values = np.asarray(X, dtype=np.float32)
-        if self.source_sfreq != self.target_sfreq:
-            from mne.filter import resample
+    def adapt(self, X: np.ndarray, *, cache: bool = False) -> np.ndarray:
+        """Convert values to float32 and resample to the model rate.
 
-            # mne.filter.resample only accepts float64.
-            values = resample(
-                np.asarray(values, dtype=np.float64),
-                up=self.target_sfreq,
-                down=self.source_sfreq,
-                axis=-1,
-            ).astype(np.float32)
-        return values
+        With ``cache``, each window is resampled once per process (see
+        ``_ADAPT_CACHE``): for estimators, which see the same windows in every
+        fold, seed, fit and predict. Extraction, which sees each window once,
+        does not cache.
+        """
+        values = np.asarray(X, dtype=np.float32)
+        if self.source_sfreq == self.target_sfreq:
+            return values
+        if not cache or not len(values):
+            return self._resample(values)
+        rates = (self.source_sfreq, self.target_sfreq)
+        if _ADAPT_CACHE["rates"] != rates:
+            _ADAPT_CACHE.update(rates=rates, rows={})
+        rows = _ADAPT_CACHE["rows"]
+        keys = [
+            (row.shape, hashlib.sha256(np.ascontiguousarray(row).tobytes()).hexdigest())
+            for row in values
+        ]
+        missing = list(
+            {key: i for i, key in enumerate(keys) if key not in rows}.values()
+        )
+        if missing:
+            for key_index, row in zip(
+                missing, self._resample(values[missing]), strict=True
+            ):
+                rows[keys[key_index]] = row
+        return np.stack([rows[key] for key in keys])
+
+    def _resample(self, values: np.ndarray) -> np.ndarray:
+        from mne.filter import resample
+
+        # mne.filter.resample only accepts float64.
+        return resample(
+            np.asarray(values, dtype=np.float64),
+            up=self.target_sfreq,
+            down=self.source_sfreq,
+            axis=-1,
+        ).astype(np.float32)
 
     def channel_adaptation(self) -> dict[str, Any]:
         """Return backend-observed channel adaptation details."""

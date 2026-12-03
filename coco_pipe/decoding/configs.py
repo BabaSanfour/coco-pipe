@@ -761,6 +761,14 @@ class TrainerConfig(BaseModel):
     probe_lr: float | None = Field(
         None, gt=0, description="Learning rate of the probe phase. Defaults to lr."
     )
+    precision: Literal["fp32", "bf16"] = Field(
+        "fp32",
+        description=(
+            "Numeric precision on CUDA ('fp32' or 'bf16'). 'bf16' runs forward "
+            "passes under bfloat16 autocast while keeping losses and the optimizer "
+            "in fp32. Has no effect on CPU."
+        ),
+    )
 
     @model_validator(mode="after")
     def _early_stopping_needs_validation(self) -> TrainerConfig:

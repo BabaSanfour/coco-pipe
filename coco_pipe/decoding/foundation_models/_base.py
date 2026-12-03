@@ -12,7 +12,7 @@ from __future__ import annotations
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
@@ -72,6 +72,15 @@ def seeded(seed: int):
         yield
 
 
+def autocast_context(device: str, precision: str = "fp32"):
+    """Return CUDA bfloat16 autocast when requested on CUDA, else a no-op."""
+    if precision == "bf16" and str(device).startswith("cuda"):
+        import torch
+
+        return torch.autocast("cuda", dtype=torch.bfloat16)
+    return nullcontext()
+
+
 def resolve_revision(repo_id: str, revision: str | None = None, **hub_kwargs) -> str:
     """Return the commit of ``repo_id`` that ``revision`` points to.
 
@@ -101,6 +110,7 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
     _task: str = "classification"
     _channel_adapter = None
     _device: str = "cpu"
+    _precision: str = "fp32"
     _n_outputs: int | None = None
     _expected_n_chans: int | None = None
     signal_metadata_: SignalMetadata | None = None
@@ -276,6 +286,10 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
             focal_gamma : float or None, default None
             probe_epochs : int, default 0
             probe_lr : float or None, default None
+            precision : {"fp32", "bf16"}, default "fp32"
+                Numeric precision on CUDA; ``"bf16"`` runs forward passes under
+                bfloat16 autocast while keeping losses and the optimizer in
+                fp32. Has no effect on CPU.
             sample_weight : array of shape (n_samples,) or None
                 Weights of each sample's loss, rescaled to average 1; not
                 with ``class_weight``.
@@ -420,6 +434,7 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
         sample_weight = fit_params.pop("sample_weight", None)
         if sample_weight is not None and class_weight is not None:
             raise ValueError("Pass sample_weight or class_weight, not both.")
+        self._precision = fit_params.get("precision", "fp32")
         if self.signal_metadata_ is None:
             raise RuntimeError(
                 "fit() requires signal_metadata declared at load() time via "
@@ -563,7 +578,7 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
             net_kwargs["accumulate_grad_batches"] = accumulate
 
         def build_net(max_epochs, lr, callbacks):
-            return net_cls(
+            net = net_cls(
                 module=self._get_skorch_module(),
                 module__backend=self,
                 module__output_dim=out_dim,
@@ -580,6 +595,8 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
                 callbacks=callbacks,
                 **net_kwargs,
             )
+            net.precision = self._precision
+            return net
 
         probe_epochs = int(fit_params.get("probe_epochs", 0))
         if probe_epochs:
@@ -659,15 +676,22 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
 
     @staticmethod
     def _from_tensor(t) -> np.ndarray:
-        return t.detach().cpu().numpy()
+        import torch
 
+        t = t.detach()
+        if t.dtype == torch.bfloat16:
+            t = t.float()
+        return t.cpu().numpy()
+
+    @contextmanager
     def _no_grad(self):
-        """Enter inference: evaluation mode (a fit can leave dropout on), no grad."""
+        """Enter inference: eval mode, no grad, and CUDA autocast when enabled."""
         import torch
 
         for module in self.checkpoint_components().values():
             module.eval()
-        return torch.no_grad()
+        with torch.no_grad(), autocast_context(self._device, self._precision):
+            yield
 
     def _get_skorch_module(self):
         """Return the nn.Module class (not instance) to use with skorch.
