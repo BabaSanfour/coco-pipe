@@ -832,6 +832,7 @@ def test_result_tables_round_trip(tmp_path):
     assert reloaded_rich.raw["broken"]["error"] == "boom"
     assert reloaded_rich.time_axis == rich.time_axis
     assert not reloaded_rich.get_model_artifacts().empty
+    assert "accuracy_p_val" in reloaded_rich.summary().columns
     assert len(reloaded_rich.get_statistical_assessment()) == len(
         rich.get_statistical_assessment()
     )
@@ -843,7 +844,7 @@ def test_result_tables_round_trip(tmp_path):
         rich_tables["stats"].assign(Assessment="post-hoc"),
         meta=rich.meta,
     )
-    assert "statistical_assessment" not in posthoc_only.raw["model_1"]
+    assert "accuracy_p_val" not in posthoc_only.summary().columns
 
 
 def test_redact_sensitive_nested_config():

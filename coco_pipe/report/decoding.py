@@ -14,7 +14,7 @@ import pandas as pd
 
 from coco_pipe.decoding import Sweep
 from coco_pipe.io.quality import QCResult
-from coco_pipe.utils import slug
+from coco_pipe.utils import slug, stable_hash
 
 from ._constants import (
     DECODING_PRESETS,
@@ -1083,7 +1083,8 @@ def render_unit_reports(
             continue
         seen.add(fit_id)
 
-        report_path = reports_root / f"{slug(fit_id)}.html"
+        stem = f"{slug(fit_id, max_len=71)}-{stable_hash(fit_id, length=8)}"
+        report_path = reports_root / f"{stem}.html"
         if record.get("reason") == "resumed" and report_path.exists():
             continue
 

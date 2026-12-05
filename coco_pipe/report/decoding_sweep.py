@@ -101,10 +101,13 @@ class ResultCollection:
     results: dict[tuple[Any, ...], Any]
     contexts: dict[tuple[Any, ...], dict[str, Any]]
     summary: pd.DataFrame
+    loader: Callable[[Any], Any] | None = None
 
     def result(self, key: tuple[Any, ...]) -> Any:
         """Return the result for ``key``, loading it lazily if needed."""
         value = self.results[key]
+        if self.loader is not None:
+            return self.loader(value)
         if isinstance(value, tuple):
             sweep, fit = value
             return sweep.result(fit)
@@ -126,7 +129,11 @@ class ResultCollection:
             if name in frame:
                 frame = frame[frame[name] == value]
         return ResultCollection(
-            self.by, results, contexts, frame.reset_index(drop=True)
+            self.by,
+            results,
+            contexts,
+            frame.reset_index(drop=True),
+            loader=self.loader,
         )
 
     @property
@@ -735,7 +742,7 @@ def collect_mode_results(
         fit_id = str(row["fit"])
         if key in results:
             raise ValueError(f"Duplicate result key {key!r} has multiple sources.")
-        results[key] = (sweep, fit_id)
+        results[key] = fit_id
         contexts[key] = {
             **{column: row[column] for column in context},
             "_source": fit_id,
@@ -745,7 +752,9 @@ def collect_mode_results(
     summary = successful.reset_index(drop=True)
     if "model" in summary and "Model" not in summary:
         summary["Model"] = summary["model"]
-    return ResultCollection(tuple(context), results, contexts, summary)
+    return ResultCollection(
+        tuple(context), results, contexts, summary, loader=sweep.result
+    )
 
 
 def best_result_tabs(
@@ -1444,8 +1453,6 @@ def paired_delta_vs_baseline(
                             "fit",
                             "source_run",
                         )
-                        if field in ("model", "output_dir", "primary_metric_name")
-                        or field in source
                     },
                 }
             )
@@ -1486,7 +1493,7 @@ def add_paired_prediction_tests(
             if isinstance(sweeps, Sweep)
             else (
                 sweeps.get(str(source_run))
-                if isinstance(sweeps, Mapping) and source_run is not None
+                if isinstance(sweeps, Mapping) and pd.notna(source_run)
                 else None
             )
         )

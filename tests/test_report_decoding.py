@@ -120,13 +120,24 @@ def test_render_unit_reports_from_successful_records(tmp_path):
         },
         {
             "status": "success",
+            "analysis_mode": "flat",
+            "target": "adhd",
+            "unit_name": "dash",
+            "selection_mode": "baseline",
+            "fit": "eo-flat",
+        },
+        {
+            "status": "success",
             "analysis_mode": "sensor",
             "fit": "eo/sensor",
         },
     ]
     sweep = make_synthetic_sweep(
         tmp_path / "sweep",
-        {"eo/flat": make_synthetic_result(n_models=1, n_times=1)},
+        {
+            "eo/flat": make_synthetic_result(n_models=1, n_times=1),
+            "eo-flat": make_synthetic_result(n_models=1, n_times=1),
+        },
         records,
     )
     reports_dir = tmp_path / "reports"
@@ -145,8 +156,15 @@ def test_render_unit_reports_from_successful_records(tmp_path):
         title_fn=lambda record: f"{record['target']} {record['unit_name']}",
     )
 
-    assert written == [reports_dir / "eo-flat.html"]
-    assert written[0].exists()
+    assert len(written) == 2
+    assert len({path.name for path in written}) == 2
+    assert all(
+        path.parent == reports_dir
+        and path.name.startswith("eo-flat-")
+        and path.suffix == ".html"
+        and path.exists()
+        for path in written
+    )
 
 
 def test_report_methods_append_their_sections_in_order():

@@ -5,10 +5,21 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import pandas as pd
 
-from coco_pipe.decoding.pipeline import Sweep
+from coco_pipe.decoding._constants import (
+    PARTS_DIRNAME,
+    RUNS_DIRNAME,
+    SWEEP_RUNS_FILENAME,
+)
+from coco_pipe.decoding.persistence import write_run_status
+from coco_pipe.decoding.pipeline import (
+    Sweep,
+    _merge_fit_parts,
+    _write_fit_part,
+    read_sweep,
+)
 from coco_pipe.decoding.result import ExperimentResult
+from coco_pipe.io import write_json
 
 
 def make_synthetic_feature_metadata(n_features: int = 8):
@@ -246,16 +257,19 @@ def make_synthetic_sweep(
     fit_results: Mapping[str, ExperimentResult],
     rows: Sequence[Mapping[str, Any]],
 ) -> Sweep:
-    """Write run-level Parquet tables for *fit_results* and return a ``Sweep``."""
+    """Persist *fit_results* using the real pipeline writer and return a ``Sweep``."""
     root = Path(root)
-    root.mkdir(parents=True, exist_ok=True)
-    by_table: dict[str, list[pd.DataFrame]] = {}
+    parts_dir = root / PARTS_DIRNAME
     for fit_id, result in fit_results.items():
-        for name, frame in result.to_tables().items():
-            if not frame.empty:
-                by_table.setdefault(name, []).append(frame.assign(fit=fit_id))
-    for name, frames in by_table.items():
-        pd.concat(frames, ignore_index=True, sort=False).to_parquet(
-            root / f"{name}.parquet", index=False
-        )
-    return Sweep(root, pd.DataFrame(list(rows)), "SUCCESS")
+        _write_fit_part(parts_dir, fit_id, result)
+    _merge_fit_parts(
+        root,
+        parts_dir,
+        merge_fits=set(fit_results),
+        replace_fits=set(fit_results),
+    )
+    runs_dir = root / RUNS_DIRNAME
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    write_json(runs_dir / SWEEP_RUNS_FILENAME, list(rows), indent=2)
+    write_run_status(root, "SUCCESS")
+    return read_sweep(root)

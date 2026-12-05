@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -291,6 +291,7 @@ class ExperimentResult:
         importances: pd.DataFrame | None = None,
         stats: pd.DataFrame | None = None,
         *,
+        nulls: pd.DataFrame | Mapping[str, Any] | None = None,
         config: dict[str, Any] | None = None,
         meta: dict[str, Any] | None = None,
     ) -> ExperimentResult:
@@ -303,14 +304,20 @@ class ExperimentResult:
         folds_df = pd.DataFrame() if folds is None else folds
         imps_df = pd.DataFrame() if importances is None else importances
         stats_df = pd.DataFrame() if stats is None else stats
+        nulls_df = nulls if isinstance(nulls, pd.DataFrame) else pd.DataFrame()
+        nulls_map = nulls if isinstance(nulls, Mapping) else {}
 
         models: list[str] = []
-        for df in (folds_df, preds_df, imps_df, stats_df):
+        for df in (folds_df, preds_df, imps_df, stats_df, nulls_df):
             if not df.empty and "Model" in df.columns:
                 for name in pd.unique(df["Model"].dropna()):
                     key = str(name)
                     if key not in models:
                         models.append(key)
+        for name in nulls_map:
+            key = str(name)
+            if key not in models:
+                models.append(key)
 
         resolved_meta = dict(meta or {})
         resolved_time = resolved_meta.get("time_axis")
@@ -411,11 +418,21 @@ class ExperimentResult:
                         n_samples = len(group) // step
                         base = group.iloc[::step]
                         sample_index = base["SampleIndex"].to_numpy()
-                        sample_id = base["SampleID"].to_numpy()
+                        sample_id = (
+                            base["SampleID"].to_numpy(dtype=np.int64)
+                            if pd.api.types.is_integer_dtype(base["SampleID"].dtype)
+                            and base["SampleID"].notna().all()
+                            else base["SampleID"].to_numpy()
+                        )
                         grp = (
                             None
                             if "Group" not in base.columns or base["Group"].isna().all()
-                            else base["Group"].to_numpy()
+                            else (
+                                base["Group"].to_numpy(dtype=np.int64)
+                                if pd.api.types.is_integer_dtype(base["Group"].dtype)
+                                and base["Group"].notna().all()
+                                else base["Group"].to_numpy()
+                            )
                         )
                         y_true = base["y_true"].to_numpy()
                         y_pred = group["y_pred"].to_numpy()
@@ -497,8 +514,8 @@ class ExperimentResult:
                 for metric, fold_arrs in temporal_by_metric.items():
                     stack = np.stack(fold_arrs)
                     m_res["metrics"][metric] = {
-                        "mean": np.nanmean(stack, axis=0),
-                        "std": np.nanstd(stack, axis=0),
+                        "mean": float(np.nanmean(stack)),
+                        "std": float(np.nanstd(stack)),
                         "folds": fold_arrs,
                     }
 
@@ -541,6 +558,42 @@ class ExperimentResult:
                         }
                         for row in m_stats.to_dict("records")
                     ]
+
+            if not nulls_df.empty and "Model" in nulls_df.columns:
+                m_nulls = nulls_df[nulls_df["Model"].astype(str) == m_name]
+                if not m_nulls.empty:
+                    restored_nulls: dict[str, Any] = {}
+                    for row in m_nulls.to_dict("records"):
+                        raw_payload = row.get("payload")
+                        entry = (
+                            json.loads(raw_payload)
+                            if isinstance(raw_payload, str)
+                            else raw_payload
+                        )
+                        if (
+                            isinstance(entry, dict)
+                            and "values" in entry
+                            and entry["values"] is not None
+                        ):
+                            entry["values"] = np.asarray(entry["values"], dtype=float)
+                        restored_nulls[str(row["Metric"])] = entry
+                    if restored_nulls:
+                        m_res["statistical_nulls"] = restored_nulls
+            elif nulls_map.get(m_name):
+                restored_nulls = {}
+                for metric, raw_entry in nulls_map[m_name].items():
+                    entry = (
+                        dict(raw_entry) if isinstance(raw_entry, Mapping) else raw_entry
+                    )
+                    if (
+                        isinstance(entry, dict)
+                        and "values" in entry
+                        and entry["values"] is not None
+                    ):
+                        entry["values"] = np.asarray(entry["values"], dtype=float)
+                    restored_nulls[str(metric)] = entry
+                if restored_nulls:
+                    m_res["statistical_nulls"] = restored_nulls
 
             raw[m_name] = m_res
 

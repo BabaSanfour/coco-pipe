@@ -418,11 +418,26 @@ class Experiment:
         for name, m_ss in zip(model_names, model_seeds, strict=False):
             self._inject_seed(self.config.models[name], int(m_ss.generate_state(1)[0]))
 
+    @staticmethod
+    def _has_explicit_random_state(cfg: Any) -> bool:
+        """Return True when *cfg* carries an explicitly configured non-None seed."""
+        if getattr(cfg, "random_state", None) is None:
+            return False
+        fields_set = getattr(cfg, "model_fields_set", None)
+        if fields_set is None:
+            return True
+        return "random_state" in fields_set
+
     def _inject_seed(self, cfg: Any, seed: int):
-        """Safely inject a random seed into a config object if it supports it."""
-        if hasattr(cfg, "random_state"):
+        """Inject *seed* into *cfg* where ``random_state`` was not explicitly set."""
+        if hasattr(cfg, "random_state") and not self._has_explicit_random_state(cfg):
             cfg.random_state = seed
-        if hasattr(cfg, "cv") and cfg.cv and hasattr(cfg.cv, "random_state"):
+        if (
+            hasattr(cfg, "cv")
+            and cfg.cv
+            and hasattr(cfg.cv, "random_state")
+            and not self._has_explicit_random_state(cfg.cv)
+        ):
             cfg.cv.random_state = seed
 
         # Classical parameters dictionary
@@ -430,6 +445,7 @@ class Experiment:
             getattr(cfg, "kind", None) == "classical"
             and hasattr(cfg, "params")
             and resolve_estimator_spec(cfg).supports_random_state
+            and cfg.params.get("random_state") is None
         ):
             cfg.params["random_state"] = seed
 
