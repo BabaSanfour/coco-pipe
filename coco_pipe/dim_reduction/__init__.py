@@ -35,6 +35,7 @@ from .evaluation.geometry import (
     trajectory_separation,
     trajectory_speed,
     trajectory_tortuosity,
+    trajectory_turn_time,
     trajectory_turning_angle,
 )
 from .evaluation.metrics import (
@@ -170,6 +171,7 @@ __all__ = [
     "trajectory_separation",
     "trajectory_speed",
     "trajectory_tortuosity",
+    "trajectory_turn_time",
     "trajectory_turning_angle",
     "trustworthiness",
     "update_runs",

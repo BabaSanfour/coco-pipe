@@ -1589,3 +1589,50 @@ def test_smooth_trajectory_rejects_invalid_time_or_sigma():
         smooth_trajectory(np.ones((5, 2)), sigma=-0.1, dt=0.1)
     with pytest.raises(ValueError, match="`dt` must be finite and > 0"):
         smooth_trajectory(np.ones((5, 2)), sigma=0.1, dt=0.0)
+
+
+def test_trajectory_turn_time_recovers_exact_1d_breakpoint():
+    from coco_pipe.dim_reduction import trajectory_turn_time
+
+    times = np.round(np.arange(0.0, 2.001, 0.01), 6)
+    true_tau = 0.9
+    y1 = (
+        1.5
+        + 2.0 * np.minimum(times - true_tau, 0.0)
+        - 3.0 * np.maximum(times - true_tau, 0.0)
+    )
+    tau, details = trajectory_turn_time(
+        y1[:, None], times, window=(0.2, 1.8), margin=0.2, step=0.05
+    )
+    assert float(tau) == pytest.approx(true_tau, abs=1e-9)
+    assert float(details["r2"]) == pytest.approx(1.0, abs=1e-10)
+    assert float(details["sse"]) == pytest.approx(0.0, abs=1e-10)
+    assert float(details["turn_angle"]) == pytest.approx(np.pi, abs=1e-6)
+    np.testing.assert_allclose(details["slope_before"], [2.0], atol=1e-9)
+    np.testing.assert_allclose(details["slope_after"], [-3.0], atol=1e-9)
+
+
+def test_trajectory_turn_time_recovers_multidim_angle_and_propagates_nan():
+    from coco_pipe.dim_reduction import trajectory_turn_time
+
+    times = np.round(np.arange(0.0, 2.001, 0.01), 6)
+    true_tau = 1.1
+    b1 = np.array([1.0, 0.0, 0.0, 0.0])
+    b2 = np.array([0.0, 2.0, 0.0, 0.0])
+    y4 = (
+        np.minimum(times - true_tau, 0.0)[:, None] * b1
+        + np.maximum(times - true_tau, 0.0)[:, None] * b2
+    )
+    batch = np.stack([y4, y4.copy()], axis=0)
+    batch[1, 60, 0] = np.nan
+
+    taus, details = trajectory_turn_time(
+        batch, times, window=(0.2, 1.8), margin=0.2, step=0.05
+    )
+    assert taus.shape == (2,)
+    assert taus[0] == pytest.approx(true_tau, abs=1e-9)
+    assert details["turn_angle"][0] == pytest.approx(np.pi / 2.0, abs=1e-6)
+    np.testing.assert_allclose(details["slope_before"][0], b1, atol=1e-9)
+    np.testing.assert_allclose(details["slope_after"][0], b2, atol=1e-9)
+    assert np.isnan(taus[1])
+    assert np.isnan(details["r2"][1])

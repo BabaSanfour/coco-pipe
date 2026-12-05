@@ -73,6 +73,8 @@ per-trajectory values. They live in
      - Time-integrated speed.
    * - ``smooth_trajectory``
      - Zero-phase Gaussian smoothing along the time axis (``sigma`` in time units).
+   * - ``trajectory_turn_time``
+     - Break-point latency from continuous two-segment piecewise-linear regression.
 
 .. code-block:: python
 
@@ -80,12 +82,14 @@ per-trajectory values. They live in
        smooth_trajectory,
        trajectory_speed,
        trajectory_curvature,
+       trajectory_turn_time,
        trajectory_separation,
    )
 
    smoothed = smooth_trajectory(traj, sigma=0.05, time=times)
    speeds = trajectory_speed(smoothed, time=times)
    curvatures = trajectory_curvature(smoothed, method="cosine")
+   turn_times, details = trajectory_turn_time(smoothed, time=times, margin=0.2)
 
 When invoked through the manager, the evaluator returns scalar summaries
 (``trajectory_speed_mean``, ``trajectory_speed_peak``, etc.) and caches the
