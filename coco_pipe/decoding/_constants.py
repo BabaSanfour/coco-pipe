@@ -40,13 +40,16 @@ RESULT_SCHEMA_VERSION = "decoding_result_v1"
 # Filenames written by a sweep under its output root (a ``runs/`` subdir holds the
 # resumable inventory), shared by the runner and any study driving it.
 
-RESULTS_FILENAME = "sweep_results.csv"
-FAILURES_FILENAME = "failures.csv"
 CONFIG_SNAPSHOT_FILENAME = "config_used.yaml"
+PREDICTIONS_FILENAME = "predictions.parquet"
+FOLDS_FILENAME = "folds.parquet"
+IMPORTANCES_FILENAME = "importances.parquet"
+STATS_FILENAME = "stats.parquet"
+NULLS_FILENAME = "nulls.parquet"
+PARTS_DIRNAME = ".parts"
 RUNS_DIRNAME = "runs"
 SWEEP_RUNS_FILENAME = "sweep_runs.json"
 RUN_SUMMARY_FILENAME = "run_summary.json"
-LEADERBOARD_FILENAME = "leaderboard.json"
 
 # --- Common Literal Types ---
 

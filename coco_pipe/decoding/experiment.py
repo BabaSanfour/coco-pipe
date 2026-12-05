@@ -40,6 +40,7 @@ from sklearn.utils.multiclass import type_of_target
 from coco_pipe.utils import get_environment_info
 
 from ._constants import CLASSICAL_FAMILIES, GROUP_CV_STRATEGIES, RESULT_SCHEMA_VERSION
+from ._diagnostics import unit_column
 from ._engine import (
     _SafeSelectKBest,
     fit_and_score_fold,
@@ -418,11 +419,26 @@ class Experiment:
         for name, m_ss in zip(model_names, model_seeds, strict=False):
             self._inject_seed(self.config.models[name], int(m_ss.generate_state(1)[0]))
 
+    @staticmethod
+    def _has_explicit_random_state(cfg: Any) -> bool:
+        """Return True when *cfg* carries an explicitly configured non-None seed."""
+        if getattr(cfg, "random_state", None) is None:
+            return False
+        fields_set = getattr(cfg, "model_fields_set", None)
+        if fields_set is None:
+            return True
+        return "random_state" in fields_set
+
     def _inject_seed(self, cfg: Any, seed: int):
-        """Safely inject a random seed into a config object if it supports it."""
-        if hasattr(cfg, "random_state"):
+        """Inject *seed* into *cfg* where ``random_state`` was not explicitly set."""
+        if hasattr(cfg, "random_state") and not self._has_explicit_random_state(cfg):
             cfg.random_state = seed
-        if hasattr(cfg, "cv") and cfg.cv and hasattr(cfg.cv, "random_state"):
+        if (
+            hasattr(cfg, "cv")
+            and cfg.cv
+            and hasattr(cfg.cv, "random_state")
+            and not self._has_explicit_random_state(cfg.cv)
+        ):
             cfg.cv.random_state = seed
 
         # Classical parameters dictionary
@@ -430,6 +446,7 @@ class Experiment:
             getattr(cfg, "kind", None) == "classical"
             and hasattr(cfg, "params")
             and resolve_estimator_spec(cfg).supports_random_state
+            and cfg.params.get("random_state") is None
         ):
             cfg.params["random_state"] = seed
 
@@ -990,11 +1007,36 @@ class Experiment:
 
         est = clone(estimator)
 
-        meta_dict = None
-        if sample_metadata is not None:
-            meta_dict = {
-                col: sample_metadata[col].values for col in sample_metadata.columns
-            }
+        inferential_col = unit_column(self._inferential_unit)
+        if inferential_col in {"SampleID", "Group"}:
+            inferential_col = None
+        erasure_col = (
+            self.config.erasure.condition_column
+            if self.config.erasure.enabled
+            else None
+        )
+        meta_cols = (
+            list(
+                dict.fromkeys(
+                    c
+                    for c in (
+                        self.config.statistical_assessment.custom_unit_column,
+                        self.config.cv.score_by,
+                        self.config.cv.group_key,
+                        inferential_col,
+                        erasure_col,
+                    )
+                    if c is not None and c in sample_metadata
+                )
+            )
+            if sample_metadata is not None
+            else []
+        )
+        meta_dict = (
+            {col: sample_metadata[col].to_numpy() for col in meta_cols}
+            if meta_cols
+            else None
+        )
 
         fold_kwargs = {
             "metrics": self.config.get_all_evaluation_metrics(),
@@ -1012,11 +1054,7 @@ class Experiment:
             "force_serial": (n_jobs == 1),
             "sample_weight": sample_weight,
             "score_by": self.config.cv.score_by,
-            "erasure_condition_column": (
-                self.config.erasure.condition_column
-                if self.config.erasure.enabled
-                else None
-            ),
+            "erasure_condition_column": erasure_col,
             "keep_test_embeddings": self.config.keep_test_embeddings,
             "return_estimator": self.config.return_estimator,
         }
@@ -1042,15 +1080,7 @@ class Experiment:
             results = joblib.Parallel(n_jobs=n_jobs, verbose=self.config.verbose)(tasks)
 
         fold_scores = defaultdict(list)
-        f_idx, f_preds, f_est, f_imps, f_meta, f_splits, f_diags = (
-            [],
-            [],
-            [],
-            [],
-            [],
-            [],
-            [],
-        )
+        f_idx, f_preds, f_est, f_imps, f_meta, f_diags = [], [], [], [], [], []
         for res in results:
             f_idx.append(res["test_idx"])
             f_preds.append(res["preds"])
@@ -1058,7 +1088,6 @@ class Experiment:
                 f_est.append(res["estimator"])
             f_imps.append(res["importance"])
             f_meta.append(res.get("metadata", {}))
-            f_splits.append(res["split"])
             f_diags.append(res.get("diagnostics", {}))
             for m, s in res["scores"].items():
                 fold_scores[m].append(s)
@@ -1091,7 +1120,6 @@ class Experiment:
             "indices": f_idx,
             "importances": agg_imp,
             "metadata": f_meta,
-            "splits": f_splits,
             "diagnostics": f_diags,
         }
         if f_est:
@@ -1225,6 +1253,14 @@ class Experiment:
                     "sample_metadata."
                 )
             meta[condition] = meta[condition.capitalize()]
+
+        custom_unit = self.config.statistical_assessment.custom_unit_column
+        if (
+            custom_unit is not None
+            and custom_unit not in meta.columns
+            and custom_unit.capitalize() in meta.columns
+        ):
+            meta[custom_unit] = meta[custom_unit.capitalize()]
 
         # Validation: Grouped strategies with only 1 group will fail in sklearn
         if has_grouped_cv:

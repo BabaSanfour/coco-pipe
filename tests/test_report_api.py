@@ -20,7 +20,10 @@ from coco_pipe.report.api import (
 )
 from coco_pipe.report.core import Report
 from tests.fixtures.embeddings import extract, write_recording
-from tests.fixtures.synthetic_result import make_synthetic_result
+from tests.fixtures.synthetic_result import (
+    make_synthetic_result,
+    make_synthetic_sweep,
+)
 
 ASSETS = {"plotly": "", "tailwind": "", "pako": ""}
 
@@ -30,11 +33,6 @@ def _container():
     return DataContainer(
         X, dims=("obs", "feature"), coords={"feature": ["a", "b", "c"]}
     )
-
-
-def _saved_result(path):
-    make_synthetic_result(n_models=1, n_times=1).save(path / "result.joblib")
-    return str(path)
 
 
 def test_from_container_saves_the_overview(tmp_path):
@@ -115,35 +113,49 @@ def test_from_experiment_results_compares_labelled_results(tmp_path):
 
 def test_sweep_reports(tmp_path):
     common = {"status": "success", "target": "adhd", "primary_metric": 0.7}
+    classical_rows = [
+        {
+            **common,
+            "scope": "EO",
+            "analysis_mode": "flat",
+            "selection_mode": "baseline",
+            "unit_name": unit,
+            "model": "logreg",
+            "balanced_accuracy_mean": 0.7,
+            "fit": unit,
+        }
+        for unit in ("Fz", "Cz")
+    ]
+    classical_sweep = make_synthetic_sweep(
+        tmp_path / "classical",
+        {unit: make_synthetic_result(n_models=1, n_times=1) for unit in ("Fz", "Cz")},
+        classical_rows,
+    )
     classical = from_decoding_sweep(
-        [
-            {
-                **common,
-                "scope": "EO",
-                "analysis_mode": "flat",
-                "selection_mode": "baseline",
-                "unit_name": unit,
-                "model": "logreg",
-                "balanced_accuracy_mean": 0.7,
-                "output_dir": _saved_result(tmp_path / unit),
-            }
-            for unit in ("Fz", "Cz")
-        ],
+        classical_rows,
+        sweep=classical_sweep,
         asset_urls=ASSETS,
     )
     assert classical.children
 
+    foundation_rows = [
+        {
+            **common,
+            "condition": "EO",
+            "model_key": "labram",
+            "train_mode": "linear_probe",
+            "primary_metric_name": "balanced_accuracy",
+            "fit": "labram",
+        }
+    ]
+    foundation_sweep = make_synthetic_sweep(
+        tmp_path / "foundation",
+        {"labram": make_synthetic_result(n_models=1, n_times=1)},
+        foundation_rows,
+    )
     foundation = from_foundation_sweep(
-        [
-            {
-                **common,
-                "condition": "EO",
-                "model_key": "labram",
-                "train_mode": "linear_probe",
-                "primary_metric_name": "balanced_accuracy",
-                "output_dir": _saved_result(tmp_path / "labram"),
-            }
-        ],
+        foundation_rows,
+        sweep=foundation_sweep,
         asset_urls=ASSETS,
     )
     assert "Linear Probe Leaderboard" in foundation.render()

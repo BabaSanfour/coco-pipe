@@ -9,6 +9,8 @@ import torch.nn.functional as F
 from skorch import NeuralNetClassifier, NeuralNetRegressor
 from skorch.utils import TeeGenerator
 
+from ._base import PrecisionMode, precision_context, validate_precision
+
 
 class FocalLoss(torch.nn.Module):
     """Cross-entropy that down-weights the samples a model already gets right.
@@ -130,11 +132,45 @@ class _SampleWeightedLoss:
         return (weight * loss).mean()
 
 
-class Classifier(_SampleWeightedLoss, NeuralNetClassifier):
+class _MixedPrecision:
+    """Scope CUDA TF32 flags and bfloat16 autocast; losses and optimizer stay fp32."""
+
+    precision: PrecisionMode = "fp32"
+
+    def __init__(self, *args, precision: PrecisionMode = "fp32", **kwargs):
+        validated = validate_precision(precision)
+        super().__init__(*args, **kwargs)
+        self.precision = validated
+
+    def infer(self, x, **fit_params):
+        with precision_context(self.device, self.precision):
+            y_pred = super().infer(x, **fit_params)
+        if isinstance(y_pred, torch.Tensor) and y_pred.is_floating_point():
+            return y_pred.float()
+        if isinstance(y_pred, tuple):
+            return tuple(
+                part.float()
+                if isinstance(part, torch.Tensor) and part.is_floating_point()
+                else part
+                for part in y_pred
+            )
+        return y_pred
+
+    def train_step_single(self, batch, **fit_params):
+        mode = validate_precision(self.precision)
+        # Keep CUDA TF32 flags consistent across forward and backward passes
+        # while scoping bfloat16 autocast strictly to infer() (losses,
+        # backward, and optimizer steps stay outside autocast).
+        tf32_mode = "fp32" if mode == "fp32" else "tf32"
+        with precision_context(self.device, tf32_mode):
+            return super().train_step_single(batch, **fit_params)
+
+
+class Classifier(_MixedPrecision, _SampleWeightedLoss, NeuralNetClassifier):
     """A skorch classifier that takes sample weights."""
 
 
-class Regressor(_SampleWeightedLoss, NeuralNetRegressor):
+class Regressor(_MixedPrecision, _SampleWeightedLoss, NeuralNetRegressor):
     """A skorch regressor that takes sample weights."""
 
 

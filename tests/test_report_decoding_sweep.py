@@ -26,7 +26,10 @@ from coco_pipe.report.decoding_sweep import (
 )
 from coco_pipe.report.elements import InteractiveTableElement
 from coco_pipe.report.tables import make_cv_signature, signature_compatibility
-from tests.fixtures.synthetic_result import make_synthetic_result
+from tests.fixtures.synthetic_result import (
+    make_synthetic_result,
+    make_synthetic_sweep,
+)
 
 
 def test_summary_collection_adds_descriptor_family_and_sensor():
@@ -338,10 +341,10 @@ def test_add_scientific_overview_empty_frame_uses_message():
 
 def test_flat_section_builds_from_persisted_results(tmp_path):
     frame_rows = []
+    fit_results = {}
     for unit in ("Fz", "Cz"):
-        output_dir = tmp_path / unit
         result = make_synthetic_result(n_models=2, n_times=1)
-        result.save(output_dir / "result.joblib")
+        fit_results[unit] = result
         # One row per model with its summary metrics, as a sweep records them.
         for row in result.summary().reset_index().to_dict("records"):
             frame_rows.append(
@@ -352,15 +355,17 @@ def test_flat_section_builds_from_persisted_results(tmp_path):
                         "target": "adhd",
                         "analysis_mode": "sensor",
                         "unit_name": unit,
-                        "output_dir": str(output_dir),
+                        "fit": unit,
                         "model": row.pop("Model"),
                         **row,
                     }
                 )
             )
+    sweep = make_synthetic_sweep(tmp_path, fit_results, frame_rows)
 
     section = flat_section(
-        pd.DataFrame(frame_rows),
+        sweep.results,
+        sweep=sweep,
         scope_label="EO",
         feature_metadata=None,
         kind="model_bars",
@@ -453,11 +458,12 @@ def test_make_decoding_sweep_report_empty_skips_body():
     assert "No units were produced." in report.render()
 
 
-def _classical_rows(tmp_path, scope="EO"):
+def _classical_sweep(tmp_path, scope="EO"):
     rows = []
+    fit_results = {}
     for unit in ("Fz", "Cz"):
-        output_dir = tmp_path / f"{scope}_{unit}"
-        make_synthetic_result(n_models=2, n_times=1).save(output_dir / "result.joblib")
+        fit_id = f"{scope}/{unit}"
+        fit_results[fit_id] = make_synthetic_result(n_models=2, n_times=1)
         rows.append(
             {
                 "status": "success",
@@ -468,15 +474,17 @@ def _classical_rows(tmp_path, scope="EO"):
                 "unit_name": unit,
                 "model": "logreg",
                 "balanced_accuracy_mean": 0.7,
-                "output_dir": str(output_dir),
+                "fit": fit_id,
             }
         )
-    return rows
+    return rows, make_synthetic_sweep(tmp_path, fit_results, rows)
 
 
 def test_make_decoding_report_classical_builds_overview_and_taxonomy(tmp_path):
+    rows, sweep = _classical_sweep(tmp_path)
     report = make_decoding_report(
-        _classical_rows(tmp_path),
+        rows,
+        sweep=sweep,
         title="Classical",
         scope_order=["EO"],
         asset_urls={"plotly": "", "tailwind": "", "pako": ""},
@@ -489,8 +497,10 @@ def test_make_decoding_report_classical_builds_overview_and_taxonomy(tmp_path):
 
 def test_make_decoding_report_flags_missing_configured_scope(tmp_path):
     # A configured scope with no rows is kept and flagged, not dropped.
+    rows, sweep = _classical_sweep(tmp_path)
     report = make_decoding_report(
-        _classical_rows(tmp_path),
+        rows,
+        sweep=sweep,
         title="Classical",
         scope_order=["EO", "EC"],
         asset_urls={"plotly": "", "tailwind": "", "pako": ""},
@@ -505,7 +515,8 @@ def test_build_classical_taxonomy_sections_needs_analysis_mode():
 
 
 def test_hp_tuning_section_renders_for_tuned_runs(tmp_path):
-    section = hp_tuning_section(pd.DataFrame(_classical_rows(tmp_path)))
+    rows, sweep = _classical_sweep(tmp_path)
+    section = hp_tuning_section(pd.DataFrame(rows), sweep=sweep)
     assert section is not None
     assert section.title == "Hyperparameter Tuning"
 
@@ -628,8 +639,8 @@ def test_make_cv_signature_leaves_incomplete_rows_unsigned():
     assert pd.isna(signature.iloc[1])
 
 
-def _write_predictions(output_dir, model, y_pred):
-    """Export a result holding only predictions, two folds over up to six samples."""
+def _prediction_result(model, y_pred):
+    """Build a result holding only predictions, two folds over up to six samples."""
     n = len(y_pred)
     folds = np.array([0, 0, 1, 1, 0, 1])[:n]
     predictions = [
@@ -642,17 +653,21 @@ def _write_predictions(output_dir, model, y_pred):
         }
         for fold in (0, 1)
     ]
-    ExperimentResult({model: {"metrics": {}, "predictions": predictions}}).export(
-        output_dir
-    )
+    return ExperimentResult({model: {"metrics": {}, "predictions": predictions}})
 
 
 def test_paired_deltas_carry_a_paired_permutation_p_value(tmp_path):
-    _write_predictions(tmp_path / "base", "logreg", [0, 0, 0, 0, 0, 0])
     # The challenger's folds differ from the baseline's; pairing is by sample.
-    _write_predictions(tmp_path / "probe", "labram", [0, 1, 0, 1, 0, 1])
+    sweep = make_synthetic_sweep(
+        tmp_path,
+        {
+            "base": _prediction_result("logreg", [0, 0, 0, 0, 0, 0]),
+            "probe": _prediction_result("labram", [0, 1, 0, 1, 0, 1]),
+        },
+        [],
+    )
     frame = _head_to_head_frame()
-    frame["output_dir"] = [str(tmp_path / "base"), str(tmp_path / "probe")]
+    frame["fit"] = ["base", "probe"]
     frame.loc[1, "model"] = "labram"
 
     delta = add_paired_prediction_tests(
@@ -662,6 +677,7 @@ def test_paired_deltas_carry_a_paired_permutation_p_value(tmp_path):
             baseline_family="descriptor_flat_baseline",
             compatible_lookup={("EO", "adhd"): True},
         ),
+        sweeps=sweep,
         n_permutations=50,
     )
 
@@ -673,20 +689,26 @@ def test_paired_deltas_carry_a_paired_permutation_p_value(tmp_path):
 
 
 def test_paired_test_refuses_runs_scored_on_different_samples(tmp_path):
-    _write_predictions(tmp_path / "base", "logreg", [0] * 6)
-    _write_predictions(tmp_path / "probe", "labram", [0, 1, 0, 1, 0])
+    sweep = make_synthetic_sweep(
+        tmp_path,
+        {
+            "base": _prediction_result("logreg", [0] * 6),
+            "probe": _prediction_result("labram", [0, 1, 0, 1, 0]),
+        },
+        [],
+    )
     delta = pd.DataFrame(
         [
             {
                 "model": "labram",
-                "output_dir": str(tmp_path / "probe"),
+                "fit": "probe",
                 "primary_metric_name": "balanced_accuracy",
                 "baseline_model": "logreg",
-                "baseline_output_dir": str(tmp_path / "base"),
+                "baseline_fit": "base",
             }
         ]
     )
-    tested = add_paired_prediction_tests(delta, n_permutations=10)
+    tested = add_paired_prediction_tests(delta, sweeps=sweep, n_permutations=10)
     assert pd.isna(tested.loc[0, "paired_p_value"])
     assert "same samples" in tested.loc[0, "paired_test_note"]
 
@@ -702,34 +724,38 @@ def test_make_head_to_head_report_handles_empty():
 
 
 def test_collect_mode_results_loads_successful_unique_artifacts(tmp_path):
-    output_dir = tmp_path / "unit"
-    make_synthetic_result(n_models=1, n_times=1).save(output_dir / "result.joblib")
-    frame = pd.DataFrame(
-        [
-            {
-                "status": "success",
-                "scope": "EO",
-                "target": "adhd",
-                "analysis_mode": "sensor",
-                "unit_name": "Fz",
-                "output_dir": str(output_dir),
-            },
-            {
-                "status": "failed",
-                "scope": "EO",
-                "target": "adhd",
-                "analysis_mode": "sensor",
-                "unit_name": "Cz",
-                "output_dir": str(tmp_path / "failed"),
-            },
-        ]
+    rows = [
+        {
+            "status": "success",
+            "scope": "EO",
+            "target": "adhd",
+            "analysis_mode": "sensor",
+            "unit_name": "Fz",
+            "fit": "unit",
+        },
+        {
+            "status": "failed",
+            "scope": "EO",
+            "target": "adhd",
+            "analysis_mode": "sensor",
+            "unit_name": "Cz",
+            "fit": "failed",
+        },
+    ]
+    sweep = make_synthetic_sweep(
+        tmp_path,
+        {"unit": make_synthetic_result(n_models=1, n_times=1)},
+        rows,
     )
 
     collection = collect_mode_results(
-        frame,
+        sweep.results,
+        sweep=sweep,
         context_columns=("scope", "target", "analysis_mode", "unit_name"),
     )
 
     assert collection is not None
     assert len(collection.results) == 1
     assert set(collection.summary["unit_name"]) == {"Fz"}
+    loaded = collection.result(next(iter(collection.results)))
+    assert not loaded.summary().empty

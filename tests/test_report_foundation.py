@@ -2,7 +2,10 @@ from coco_pipe.report.foundation import (
     make_foundation_decoding_report,
     make_foundation_embedding_report,
 )
-from tests.fixtures.synthetic_result import make_synthetic_result
+from tests.fixtures.synthetic_result import (
+    make_synthetic_result,
+    make_synthetic_sweep,
+)
 
 
 def test_foundation_embedding_report_renders_offline(tmp_path, monkeypatch):
@@ -64,9 +67,10 @@ def test_foundation_embedding_report_empty():
 
 def test_foundation_decoding_report(tmp_path):
     records = []
+    fit_results = {}
     for model_key in ("labram", "cbramod"):
-        output_dir = tmp_path / f"{model_key}_linear_probe"
-        make_synthetic_result(n_models=1, n_times=1).save(output_dir / "result.joblib")
+        fit_id = f"{model_key}/linear_probe"
+        fit_results[fit_id] = make_synthetic_result(n_models=1, n_times=1)
         records.append(
             {
                 "status": "success",
@@ -76,13 +80,15 @@ def test_foundation_decoding_report(tmp_path):
                 "train_mode": "linear_probe",
                 "primary_metric": 0.7,
                 "primary_metric_name": "balanced_accuracy",
-                "output_dir": str(output_dir),
+                "fit": fit_id,
             }
         )
+    sweep = make_synthetic_sweep(tmp_path / "sweep", fit_results, records)
 
     path = tmp_path / "decoding.html"
     report = make_foundation_decoding_report(
         records,
+        sweep=sweep,
         capability_records=[
             {"model_key": "labram", "train_mode": "linear_probe", "status": "ok"}
         ],

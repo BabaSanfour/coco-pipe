@@ -180,14 +180,13 @@ def test_grouped_cv_keeps_groups_apart():
         n_jobs=1,
     )
     result = Experiment(config).run(X, y, groups=groups)
-    for split in result.raw["lr"]["splits"]:
-        assert set(groups[split["train_idx"]]).isdisjoint(groups[split["test_idx"]])
-    # without sample_metadata, the groups become the subjects
+    fold_groups = [set(groups[idx]) for idx in result.raw["lr"]["indices"]]
+    assert len(fold_groups) == 5 and all(len(g) == 1 for g in fold_groups)
+    assert len(set().union(*fold_groups)) == 5
     predictions = result.get_predictions()
     np.testing.assert_array_equal(
-        predictions.sort_values("SampleIndex")["Subject"], groups
+        predictions.sort_values("SampleIndex")["Group"], groups
     )
-    assert (predictions["Session"] == "01").all()
 
 
 def test_temporal_decoders():
@@ -313,6 +312,39 @@ def test_random_state_reaches_every_step():
         models={"lr": LogisticRegressionConfig()},
     )
     assert seedless.cv.random_state == 42
+
+
+def test_explicit_cv_random_state_is_preserved_across_experiment_seeds():
+    X, y = _classification_data(n_samples=30)
+    results = []
+    model_seeds = []
+    for exp_seed in (0, 1):
+        cfg = ExperimentConfig(
+            task="classification",
+            random_state=exp_seed,
+            cv=CVConfig(
+                strategy="stratified", n_splits=3, shuffle=True, random_state=42
+            ),
+            models={
+                "lr": LogisticRegressionConfig(),
+                "pinned": LogisticRegressionConfig(random_state=77),
+            },
+            metrics=["accuracy"],
+            n_jobs=1,
+            verbose=False,
+        )
+        exp = Experiment(cfg)
+        assert exp.config.cv.random_state == 42
+        assert exp.config.models["pinned"].random_state == 77
+        model_seeds.append(exp.config.models["lr"].random_state)
+        results.append(exp.run(X, y))
+
+    assert model_seeds[0] != model_seeds[1]
+    preds_a = results[0].get_predictions(model="lr").sort_values("SampleIndex")
+    preds_b = results[1].get_predictions(model="lr").sort_values("SampleIndex")
+    np.testing.assert_array_equal(
+        preds_a["Fold"].to_numpy(), preds_b["Fold"].to_numpy()
+    )
 
 
 def _bare_config(**fields):

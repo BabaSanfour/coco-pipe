@@ -3,53 +3,68 @@
 Mirrors :mod:`coco_pipe.dim_reduction.pipeline`: a study enumerates the
 independent decoding units of a sweep (one :class:`DecodingUnit` each). Two
 layers live here and are deliberately free of any report/visualization imports
-(reports are built study-side from the saved ``result.joblib`` artifacts):
+(reports are built study-side from the saved sweep artifacts):
 
-* :func:`run_decoding_unit` owns the per-unit lifecycle — resume, run, export,
-  record extraction;
+* :func:`run_decoding_unit` owns the per-unit lifecycle — resume, run, save
+  (one atomic per-fit bundle in ``.parts/``, plus ``result.joblib`` in ``full``
+  mode), and record extraction;
 * :func:`execute_decoding_sweep` runs many units (optionally in parallel via
-  :func:`coco_pipe.utils.run_task_batch`) and persists one flat result table plus
-  a resumable ``runs/`` inventory (``sweep_runs.json`` + ``run_summary.json`` +
-  ``leaderboard.json``) and a run-status marker.
+  :func:`coco_pipe.utils.run_task_batch`), merges per-fit bundles once (under a
+  file lock) into run-level Parquet tables (``predictions.parquet``,
+  ``folds.parquet``, ``importances.parquet``, ``stats.parquet``, and optional
+  ``nulls.parquet``), and persists ``config_used.yaml``, a resumable ``runs/``
+  inventory (``sweep_runs.json`` + ``run_summary.json``), and a run-status
+  marker.
 """
 
 from __future__ import annotations
 
+import contextlib
+import copy
 import gc
 import json
 import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
+import joblib
 import numpy as np
 import pandas as pd
 import yaml
+from filelock import FileLock
 
 from coco_pipe.io import read_json, write_json
-from coco_pipe.utils import resolve_n_jobs, run_task_batch
+from coco_pipe.io._serialization import atomic_path
+from coco_pipe.utils import resolve_n_jobs, run_task_batch, stable_hash
 
 from ._constants import (
     CONFIG_SNAPSHOT_FILENAME,
-    FAILURES_FILENAME,
-    LEADERBOARD_FILENAME,
-    RESULTS_FILENAME,
+    FOLDS_FILENAME,
+    IMPORTANCES_FILENAME,
+    NULLS_FILENAME,
+    PARTS_DIRNAME,
+    PREDICTIONS_FILENAME,
     RUN_SUMMARY_FILENAME,
     RUNS_DIRNAME,
+    STATS_FILENAME,
     SWEEP_RUNS_FILENAME,
 )
 from ._splitters import resolve_effective_n_splits
 from .configs import ExperimentConfig
 from .experiment import Experiment
+from .foundation_models import clear_frozen_embedding_cache
 from .persistence import (
     completed_for_config,
+    config_hash,
     data_digest,
     load_completed_result_records,
+    make_serializable,
     redact_sensitive,
     stamp_primary_metric,
-    write_run_manifest,
     write_run_status,
 )
 from .result import ExperimentResult
@@ -57,13 +72,44 @@ from .result import ExperimentResult
 LOGGER = logging.getLogger(__name__)
 
 PrimaryMask = Callable[[pd.DataFrame], "pd.Series"]
+SaveMode = Literal["tables", "full"]
+
+_TABLE_FILENAMES: dict[str, str] = {
+    "predictions": PREDICTIONS_FILENAME,
+    "folds": FOLDS_FILENAME,
+    "importances": IMPORTANCES_FILENAME,
+    "stats": STATS_FILENAME,
+    "nulls": NULLS_FILENAME,
+}
+_PART_SUFFIX = ".part.joblib"
+_FINALIZE_LOCK_FILENAME = ".finalize.lock"
+_NON_SCIENTIFIC_CONFIG_KEYS = frozenset(
+    {"n_jobs", "verbose", "low_memory", "output_dir"}
+)
+_PROVENANCE_KEYS = (
+    "versions",
+    "git_hash",
+    "os_platform",
+    "python_version",
+    "coco_pipe_version",
+    "timestamp_utc",
+    "command",
+)
+_FIT_META_KEYS = (
+    "task",
+    "n_samples",
+    "n_features",
+    "observation_level",
+    "inferential_unit",
+    "statistical_assessment",
+    "time_axis",
+)
 
 __all__ = [
     "DecodingUnit",
     "Sweep",
     "allocate_inner_jobs",
     "allocate_outer_inner",
-    "build_leaderboard",
     "execute_decoding_sweep",
     "execute_decoding_sweep_streaming",
     "load_sweep_records",
@@ -78,10 +124,13 @@ class DecodingUnit:
     """One independent unit of a decoding sweep, ready to run in isolation.
 
     The unit carries a fully-built :class:`ExperimentConfig` plus the data and
-    provenance needed to fit, resume, export, and label it. It is a plain data
+    provenance needed to fit, resume, persist, and label it. It is a plain data
     object (picklable) so it can be dispatched to a process pool.
     ``feature_blocks`` labels each feature's block for per-block preprocessing
-    (see :meth:`Experiment.run`).
+    (see :meth:`Experiment.run`). ``save="tables"`` (default) writes per-fit
+    Parquet parts merged into run-level tables; ``save="full"`` also writes a
+    per-fit ``result.joblib`` next to the tables (needed for
+    ``return_estimator`` and ``keep_test_embeddings``).
     """
 
     experiment_config: ExperimentConfig
@@ -99,6 +148,272 @@ class DecodingUnit:
     inferential_unit: str | None = None
     overwrite: bool = False
     include_p_values: bool = True
+    save: SaveMode = "tables"
+    time_axis: Sequence[Any] | None = None
+
+    def __post_init__(self) -> None:
+        _validate_save_mode(self)
+
+
+def _validate_save_mode(unit: DecodingUnit) -> None:
+    """Refuse ``save='tables'`` when the config retains estimators or embeddings."""
+    if unit.save not in {"tables", "full"}:
+        raise ValueError(f"save must be 'tables' or 'full'; got {unit.save!r}.")
+    if unit.save != "tables":
+        return
+    needs = [
+        f"{name}=True"
+        for name in ("keep_test_embeddings", "return_estimator")
+        if getattr(unit.experiment_config, name, False)
+    ]
+    if needs:
+        raise ValueError(
+            f"save='tables' cannot persist {', '.join(needs)} (stored only in "
+            "result.joblib). Set save='full' on the DecodingUnit to retain them."
+        )
+
+
+def _strip_runtime_config(value: Any) -> Any:
+    """Drop non-scientific runtime keys (e.g. ``n_jobs``, ``verbose``) recursively."""
+    if isinstance(value, Mapping):
+        return {
+            str(k): _strip_runtime_config(v)
+            for k, v in value.items()
+            if str(k) not in _NON_SCIENTIFIC_CONFIG_KEYS
+        }
+    if isinstance(value, list):
+        return [_strip_runtime_config(v) for v in value]
+    return value
+
+
+def _part_path(parts_dir: Path, fit_id: str) -> Path:
+    return Path(parts_dir) / f"{stable_hash(fit_id, length=16)}{_PART_SUFFIX}"
+
+
+def _python_kind(value: Any) -> type:
+    if isinstance(value, (bool, np.bool_)):
+        return bool
+    if isinstance(value, (int, np.integer)):
+        return int
+    if isinstance(value, (float, np.floating)):
+        return float
+    return type(value)
+
+
+def _sanitize_parquet_frame(df: pd.DataFrame) -> pd.DataFrame:
+    """Coerce only problematic ``object`` columns so Parquet never loses integers."""
+    out = df
+    copied = False
+    for col in df.columns:
+        series = df[col]
+        if series.dtype != object:
+            continue
+        non_null = series.dropna()
+        if non_null.empty:
+            continue
+        kinds = {_python_kind(v) for v in non_null}
+        if kinds == {int}:
+            target = "Int64" if series.isna().any() else "int64"
+            converted = series.astype(target)
+        elif kinds == {bool}:
+            target = "boolean" if series.isna().any() else "bool"
+            converted = series.astype(target)
+        elif kinds <= {int, float}:
+            converted = pd.to_numeric(series)
+        elif kinds == {str}:
+            continue
+        else:
+            converted = series.astype("string")
+        if not copied:
+            out = df.copy()
+            copied = True
+        out[col] = converted
+    return out
+
+
+def _read_summary_meta(output_root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Read ``(fit_meta, provenance)`` from ``runs/run_summary.json``."""
+    path = output_root / RUNS_DIRNAME / RUN_SUMMARY_FILENAME
+    loaded = read_json(path) if path.is_file() else {}
+    if not isinstance(loaded, Mapping):
+        return {}, {}
+    return dict(loaded.get("fit_meta") or {}), dict(loaded.get("provenance") or {})
+
+
+def _write_fit_part(
+    parts_dir: Path,
+    fit_id: str,
+    result: Any,
+    *,
+    tables: Mapping[str, pd.DataFrame] | None = None,
+    records: Sequence[Mapping[str, Any]] = (),
+) -> Path:
+    """Write one atomic per-fit bundle under *parts_dir*."""
+    source_tables = dict(result.to_tables() if tables is None else tables)
+    raw_nulls = (
+        result.get_statistical_nulls()
+        if callable(getattr(result, "get_statistical_nulls", None))
+        else {}
+    )
+    null_rows = [
+        {
+            "Model": str(model),
+            "Metric": str(metric),
+            "payload": json.dumps(make_serializable(item)),
+        }
+        for model, metrics in (raw_nulls or {}).items()
+        if isinstance(metrics, Mapping)
+        for metric, item in metrics.items()
+    ]
+    if null_rows:
+        source_tables["nulls"] = pd.DataFrame(null_rows)
+
+    normalized: dict[str, pd.DataFrame] = {}
+    for key in _TABLE_FILENAMES:
+        frame = source_tables.get(key)
+        if frame is None or frame.empty:
+            continue
+        out = frame.copy()
+        out.insert(0, "fit", fit_id)
+        normalized[key] = _sanitize_parquet_frame(out)
+    raw_meta = make_serializable(getattr(result, "meta", {}) or {})
+    payload = {
+        "fit": fit_id,
+        "tables": normalized,
+        "meta": {k: raw_meta[k] for k in _FIT_META_KEYS if k in raw_meta},
+        "provenance": {k: raw_meta[k] for k in _PROVENANCE_KEYS if k in raw_meta},
+        "records": _records_to_json_safe(list(records)),
+    }
+    part_path = _part_path(parts_dir, fit_id)
+    part_path.parent.mkdir(parents=True, exist_ok=True)
+    with atomic_path(part_path) as tmp:
+        joblib.dump(payload, tmp)
+    return part_path
+
+
+def _cleanup_fit_parts(parts_dir: Path, part_paths: Iterable[Path]) -> None:
+    """Remove merged per-fit bundles and prune ``.parts/`` once empty."""
+    for path in part_paths:
+        path.unlink(missing_ok=True)
+    with contextlib.suppress(OSError):
+        parts_dir.rmdir()
+
+
+def _merge_fit_parts(
+    output_root: Path,
+    parts_dir: Path,
+    *,
+    merge_fits: set[str],
+    replace_fits: set[str],
+) -> tuple[dict[str, Any], dict[str, Any], list[Path]]:
+    """Merge per-fit bundles into Parquet tables.
+
+    Returns ``(fit_meta, provenance, part_paths)`` without deleting merged part
+    files so callers persist ``run_summary.json`` before calling
+    :func:`_cleanup_fit_parts`.
+    """
+    loaded_parts: dict[str, dict[str, Any]] = {}
+    part_paths: list[Path] = []
+    for fit_id in sorted(merge_fits):
+        path = _part_path(parts_dir, fit_id)
+        if not path.is_file():
+            continue
+        payload = joblib.load(path)
+        if isinstance(payload, Mapping):
+            loaded_parts[fit_id] = dict(payload)
+            part_paths.append(path)
+
+    prior_meta, prior_provenance = _read_summary_meta(output_root)
+    if not loaded_parts and not replace_fits:
+        return prior_meta, prior_provenance, []
+
+    drop = replace_fits | set(loaded_parts)
+    for key, filename in _TABLE_FILENAMES.items():
+        table_path = output_root / filename
+        part_frames: list[pd.DataFrame] = []
+        for payload in loaded_parts.values():
+            frame = (payload.get("tables") or {}).get(key)
+            if isinstance(frame, pd.DataFrame) and not frame.empty:
+                part_frames.append(frame)
+        if not part_frames and not (drop and table_path.is_file()):
+            continue
+        frames: list[pd.DataFrame] = []
+        if table_path.is_file():
+            existing = pd.read_parquet(table_path)
+            if not existing.empty and "fit" in existing.columns:
+                kept = existing[~existing["fit"].astype(str).isin(drop)]
+                if not part_frames and len(kept) == len(existing):
+                    continue
+                if not kept.empty:
+                    frames.append(kept)
+        frames.extend(part_frames)
+        if frames:
+            merged = (
+                frames[0]
+                if len(frames) == 1
+                else pd.concat(frames, ignore_index=True, sort=False)
+            )
+            table_path.parent.mkdir(parents=True, exist_ok=True)
+            with atomic_path(table_path) as tmp:
+                _sanitize_parquet_frame(merged).to_parquet(tmp, index=False)
+        else:
+            table_path.unlink(missing_ok=True)
+
+    fit_meta = {k: v for k, v in prior_meta.items() if k not in drop}
+    provenance = dict(prior_provenance)
+    for fit_id, payload in loaded_parts.items():
+        if payload.get("meta"):
+            fit_meta[fit_id] = dict(payload["meta"])
+        if payload.get("provenance"):
+            provenance = dict(payload["provenance"])
+
+    return fit_meta, provenance, part_paths
+
+
+def _prepare_sweep_state(
+    output_root: Path,
+) -> tuple[Path, dict[str, list[dict[str, Any]]], set[str]]:
+    """Load prior inventory and recover any completed fit parts in ``.parts/``."""
+    parts_dir = output_root / PARTS_DIRNAME
+    prior_by_fit: dict[str, list[dict[str, Any]]] = {}
+    if (output_root / RUNS_DIRNAME / SWEEP_RUNS_FILENAME).is_file():
+        for rec in load_sweep_records(output_root):
+            if rec.get("fit"):
+                prior_by_fit.setdefault(str(rec["fit"]), []).append(dict(rec))
+
+    table_fits: set[str] = set()
+    for filename in (FOLDS_FILENAME, PREDICTIONS_FILENAME):
+        table_path = output_root / filename
+        if table_path.is_file():
+            df = pd.read_parquet(table_path, columns=["fit"])
+            if not df.empty and "fit" in df.columns:
+                table_fits.update(df["fit"].dropna().astype(str).unique())
+
+    part_fits: set[str] = set()
+    if parts_dir.is_dir():
+        for part_path in sorted(parts_dir.glob(f"*{_PART_SUFFIX}")):
+            try:
+                payload = joblib.load(part_path)
+            except Exception as exc:
+                LOGGER.warning("Ignoring unreadable part file %s: %s", part_path, exc)
+                continue
+            if not isinstance(payload, Mapping):
+                continue
+            fit_id = payload.get("fit")
+            if not isinstance(fit_id, str) or not fit_id:
+                continue
+            part_fits.add(fit_id)
+            recs = payload.get("records")
+            if isinstance(recs, list) and recs:
+                prior_by_fit[fit_id] = [dict(r) for r in recs if isinstance(r, Mapping)]
+
+    finished_fits = {
+        fit_id
+        for fit_id, recs in prior_by_fit.items()
+        if any(r.get("status") == "success" for r in recs)
+        and (fit_id in table_fits or fit_id in part_fits)
+    }
+    return parts_dir, prior_by_fit, finished_fits
 
 
 def _unit_records(
@@ -106,12 +421,12 @@ def _unit_records(
     *,
     context: Mapping[str, Any],
     output_dir: Path,
+    stats: pd.DataFrame,
     include_p_values: bool,
     metrics: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """One flat record per model: run context + summary metrics (+ p-value)."""
+    """One flat record per model: run context + summary metrics (+ p_value)."""
     summary = result.summary().reset_index()
-    stats = result.get_statistical_assessment() if include_p_values else pd.DataFrame()
     records: list[dict[str, Any]] = []
     for _, row in summary.iterrows():
         model = row.get("Model")
@@ -122,12 +437,16 @@ def _unit_records(
             "output_dir": str(output_dir),
             **{str(key): value for key, value in row.items() if key != "Model"},
         }
-        if not stats.empty and {"Model", "PValue"}.issubset(stats.columns):
+        if include_p_values and not stats.empty and "Model" in stats.columns:
             model_stats = stats[stats["Model"] == model]
-            if "Metric" in model_stats:
-                model_stats = model_stats[model_stats["Metric"] == "accuracy"]
-            if not model_stats.empty:
-                record["p_value"] = float(model_stats.iloc[0]["PValue"])
+            if not model_stats.empty and "PValue" in model_stats.columns:
+                acc = (
+                    model_stats[model_stats["Metric"] == "accuracy"]
+                    if "Metric" in model_stats.columns
+                    else model_stats
+                )
+                if not acc.empty:
+                    record["p_value"] = float(acc.iloc[0]["PValue"])
         records.append(stamp_primary_metric(record, metrics))
 
     # A model that failed is missing from summary(); report it, not drop it.
@@ -158,17 +477,33 @@ def run_decoding_unit(
     unit: DecodingUnit,
     *,
     errors: Literal["raise", "record"] = "record",
+    existing_records: Sequence[Mapping[str, Any]] | None = None,
+    parts_dir: Path | None = None,
+    output_root: Path | None = None,
+    prior_by_fit: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
     """Run one decoding unit and return one record per model.
 
-    Resumes from a matching completed output when ``overwrite`` is false, else
-    runs the experiment, exports it (``result.joblib`` + ``run_manifest.json``),
-    and extracts records. A resume config-hash mismatch is intentionally *not*
-    caught — it raises so the sweep aborts rather than silently mixing configs.
-    A runtime failure becomes a single ``status="failed"`` record when
-    ``errors="record"`` (the default for a fault-tolerant sweep).
+    Resumes from matching ``existing_records`` (or ``prior_by_fit``) when
+    ``overwrite`` is false, else runs the experiment, writes per-fit Parquet
+    parts when ``parts_dir`` is set (plus ``result.joblib`` when
+    ``save="full"``), and extracts records. A resume config-hash mismatch is
+    intentionally *not* caught — it raises so the sweep aborts rather than
+    silently mixing configs. A runtime failure becomes a single
+    ``status="failed"`` record when ``errors="record"`` (the default for a
+    fault-tolerant sweep).
     """
+    _validate_save_mode(unit)
     output_dir = Path(unit.output_dir)
+    fit_id = str(output_dir)
+    if output_root is not None:
+        with contextlib.suppress(ValueError):
+            fit_id = (
+                output_dir.resolve().relative_to(Path(output_root).resolve()).as_posix()
+            )
+    prior = existing_records
+    if prior is None and prior_by_fit is not None:
+        prior = prior_by_fit.get(fit_id)
     metrics = list(unit.experiment_config.metrics or ())
     y = np.asarray(unit.y)
     groups = None if unit.groups is None else np.asarray(unit.groups)
@@ -178,12 +513,20 @@ def run_decoding_unit(
         fold_col = cv.fold_col or "fold"
         if fold_col in unit.sample_metadata:
             test_fold = np.asarray(unit.sample_metadata[fold_col])
-    # The resume hash covers the unit's exact input data as well as its config,
-    # so a changed table, row set, feature set or fold assignment never reuses a
-    # stale fit (blocks and predefined folds only when set: other hashes keep).
-    extra = [value for value in (unit.feature_blocks, test_fold) if value is not None]
+    # The resume hash covers the scientific ExperimentConfig and exact input
+    # data as well as run_config, so a changed config field, table, row set,
+    # feature set or fold assignment never reuses a stale fit.
+    extra = [
+        value
+        for value in (unit.feature_blocks, test_fold, unit.time_axis)
+        if value is not None
+    ]
+    exp_config_digest = config_hash(
+        _strip_runtime_config(redact_sensitive(unit.experiment_config.model_dump()))
+    )
     run_config = {
         **unit.run_config,
+        "experiment_config_hash": exp_config_digest,
         "data_fingerprint": data_digest(
             unit.X, y, groups, unit.sample_ids, unit.feature_names, *extra
         ),
@@ -209,15 +552,25 @@ def run_decoding_unit(
         }
     except ValueError:
         design = {}
-    context = {**dict(unit.context), **design}
+    context = {
+        **dict(unit.context),
+        **design,
+        "fit": fit_id,
+        "config_hash": config_hash(run_config),
+    }
     # Resume check runs outside the try: a hash mismatch must abort the sweep.
-    if not unit.overwrite and completed_for_config(output_dir, run_config):
-        LOGGER.info("Skipping completed decoding unit: %s", output_dir.name)
+    if not unit.overwrite and completed_for_config(prior, run_config, label=fit_id):
+        LOGGER.info("Skipping completed decoding unit: %s", fit_id)
         return load_completed_result_records(
-            output_dir, context=context, metrics=metrics
+            prior or (),
+            context={**context, "output_dir": str(output_dir)},
+            metrics=metrics,
         )
+    # Remove any stale part from an earlier attempt before fitting.
+    if parts_dir is not None:
+        _part_path(parts_dir, fit_id).unlink(missing_ok=True)
     try:
-        result = Experiment(unit.experiment_config).run(
+        result = Experiment(unit.experiment_config.model_copy(deep=True)).run(
             unit.X,
             unit.y,
             groups=unit.groups,
@@ -226,22 +579,44 @@ def run_decoding_unit(
             sample_metadata=unit.sample_metadata,
             observation_level=unit.observation_level,
             inferential_unit=unit.inferential_unit,
+            time_axis=unit.time_axis,
             feature_blocks=unit.feature_blocks,
         )
-        result.export(output_dir, config=run_config)
-        return _unit_records(
+        tables = result.to_tables()
+        stats_df = tables["stats"]
+        if unit.include_p_values and stats_df.empty:
+            posthoc = result.get_statistical_assessment(lightweight=True)
+            if not posthoc.empty:
+                posthoc = posthoc.copy()
+                posthoc.insert(1, "Assessment", "post-hoc")
+                tables["stats"] = stats_df = posthoc
+
+        records = _unit_records(
             result,
             context=context,
             output_dir=output_dir,
+            stats=stats_df,
             include_p_values=unit.include_p_values,
             metrics=metrics,
         )
+
+        if parts_dir is not None:
+            _write_fit_part(
+                parts_dir,
+                fit_id,
+                result,
+                tables=tables,
+                records=records,
+            )
+
+        if unit.save == "full":
+            result.save(output_dir / "result.joblib")
+
+        return records
     except Exception as exc:
         if errors == "raise":
             raise
         reason = f"{type(exc).__name__}: {exc}"
-        output_dir.mkdir(parents=True, exist_ok=True)
-        write_run_manifest(output_dir, {"status": "failed", "reason": reason})
         return [
             {
                 **context,
@@ -298,28 +673,6 @@ def _records_to_json_safe(records: Sequence[dict[str, Any]]) -> list[dict[str, A
     return json.loads(pd.DataFrame(list(records)).to_json(orient="records"))
 
 
-def build_leaderboard(
-    records: Sequence[dict[str, Any]],
-    group_fields: Sequence[str],
-    *,
-    primary_metric: str = "primary_metric",
-) -> list[dict[str, Any]]:
-    """Best successful record per group, ranked by the primary metric."""
-    frame = pd.DataFrame(list(records))
-    if frame.empty or primary_metric not in frame or "status" not in frame:
-        return []
-    success = frame[frame["status"].astype(str) == "success"].copy()
-    success[primary_metric] = pd.to_numeric(success[primary_metric], errors="coerce")
-    success = success[success[primary_metric].notna()]
-    if success.empty:
-        return []
-    groups = [field for field in group_fields if field in success]
-    ranked = success.sort_values(primary_metric, ascending=False, kind="stable")
-    if groups:
-        ranked = ranked.groupby(groups, dropna=False, sort=False).head(1)
-    return _records_to_json_safe(ranked.to_dict("records"))
-
-
 def write_run_summary(
     output_root: Path,
     records: Sequence[dict[str, Any]],
@@ -328,6 +681,9 @@ def write_run_summary(
     primary_mask: PrimaryMask | None = None,
     run_metadata: dict[str, Any] | None = None,
     report_path: Path | None = None,
+    fit_meta: Mapping[str, Any] | None = None,
+    provenance: Mapping[str, Any] | None = None,
+    skipped: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Write ``runs/run_summary.json`` and the top-level status marker.
 
@@ -336,11 +692,13 @@ def write_run_summary(
     dim-reduction run-status contract. Without ``primary_mask`` every
     successful unit counts as primary.
     """
+    output_root = Path(output_root)
     frame = pd.DataFrame(list(records))
-    if "status" in frame:
-        n_success = int((frame["status"].astype(str) == "success").sum())
-    else:
-        n_success = 0
+    n_success = (
+        int((frame["status"].astype(str) == "success").sum())
+        if "status" in frame
+        else 0
+    )
     n_failed = len(list(failures))
     primary_success = n_success > 0
     if primary_mask is not None and not frame.empty:
@@ -352,7 +710,6 @@ def write_run_summary(
         status = "PARTIAL"
     else:
         status = "FAILED"
-
     payload: dict[str, Any] = {
         "status": status,
         "generated_at": datetime.now(UTC).isoformat(),
@@ -361,9 +718,14 @@ def write_run_summary(
         "unit_failed": n_failed,
         "primary_success": primary_success,
         "report_path": str(report_path) if report_path is not None else None,
+        **(run_metadata or {}),
     }
-    if run_metadata:
-        payload.update(run_metadata)
+    if provenance:
+        payload["provenance"] = dict(provenance)
+    if fit_meta:
+        payload["fit_meta"] = dict(fit_meta)
+    if skipped:
+        payload["skipped"] = make_serializable(list(skipped))
 
     write_json(output_root / RUNS_DIRNAME / RUN_SUMMARY_FILENAME, payload, indent=2)
     write_run_status(output_root, status)
@@ -393,8 +755,9 @@ class Sweep:
     root : Path
         The sweep's output directory.
     results : pandas.DataFrame
-        One row per unit and model: the run context, the summary metrics and
-        ``output_dir``, the folder of the unit.
+        One row per unit and model: the run context, the summary metrics, and
+        the canonical ``fit`` identifier (the exact string :meth:`result`
+        accepts) plus ``output_dir``.
     status : str
         ``"SUCCESS"``, ``"PARTIAL"`` (some units failed, or the run did not
         finish) or ``"FAILED"``.
@@ -403,10 +766,63 @@ class Sweep:
     root: Path
     results: pd.DataFrame
     status: str
+    _cache: dict[str, Any] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
-    def result(self, output_dir: str | Path) -> ExperimentResult:
-        """Load the full result of one unit."""
-        return ExperimentResult.load(Path(output_dir) / "result.joblib")
+    def _load_table(self, key: str) -> pd.DataFrame:
+        tables = self._cache.setdefault("tables", {})
+        if key not in tables:
+            path = self.root / _TABLE_FILENAMES[key]
+            tables[key] = pd.read_parquet(path) if path.is_file() else pd.DataFrame()
+        return tables[key]
+
+    def _fit_table(self, key: str, fit: str) -> pd.DataFrame:
+        by_fit = self._cache.setdefault("by_fit", {})
+        if key not in by_fit:
+            df = self._load_table(key)
+            by_fit[key] = (
+                {
+                    str(fit_id): group
+                    for fit_id, group in df.groupby(df["fit"].astype(str), sort=False)
+                }
+                if not df.empty and "fit" in df.columns
+                else {}
+            )
+        return by_fit[key].get(fit, pd.DataFrame())
+
+    def _load_fit_meta(self, fit: str) -> dict[str, Any] | None:
+        if "fit_meta" not in self._cache:
+            self._cache["fit_meta"], self._cache["provenance"] = _read_summary_meta(
+                self.root
+            )
+        merged = {**self._cache["provenance"], **self._cache["fit_meta"].get(fit, {})}
+        return copy.deepcopy(merged) if merged else None
+
+    def result(self, fit: str) -> ExperimentResult:
+        """Load the reconstructed result of one fit from the run tables."""
+        if not (
+            (self.root / PREDICTIONS_FILENAME).is_file()
+            or (self.root / FOLDS_FILENAME).is_file()
+        ):
+            raise FileNotFoundError(
+                f"Sweep at {self.root} is missing run tables "
+                f"({PREDICTIONS_FILENAME} / {FOLDS_FILENAME}); "
+                "pre-table sweep directories are not supported."
+            )
+        preds = self._fit_table("predictions", fit)
+        folds = self._fit_table("folds", fit)
+        if preds.empty and folds.empty:
+            raise FileNotFoundError(f"No saved result for {fit!r} under {self.root}.")
+
+        return ExperimentResult.from_tables(
+            preds,
+            folds,
+            self._fit_table("importances", fit),
+            self._fit_table("stats", fit),
+            nulls=self._fit_table("nulls", fit),
+            meta=self._load_fit_meta(fit),
+        )
 
     def predictions(self, rows: pd.DataFrame | None = None) -> pd.DataFrame:
         """Return the predictions of the units in ``rows``, in one table.
@@ -419,18 +835,46 @@ class Sweep:
         Returns
         -------
         pandas.DataFrame
-            One row per unit, model and sample, with ``output_dir`` first.
+            One row per unit, model and sample.
         """
         rows = self.results if rows is None else rows
-        rows = rows[rows["status"] == "success"]
-        tables = [
-            self.result(output_dir).get_predictions().assign(output_dir=output_dir)
-            for output_dir in pd.unique(rows["output_dir"])
-        ]
-        if not tables:
+        if rows.empty:
             return pd.DataFrame()
-        table = pd.concat(tables, ignore_index=True)
-        return table[["output_dir", *table.columns.drop("output_dir")]]
+        if "status" in rows.columns:
+            rows = rows[rows["status"] == "success"]
+        if rows.empty:
+            return pd.DataFrame()
+        if "fit" not in rows.columns:
+            raise ValueError(
+                f"Cannot load predictions for sweep at {self.root}: "
+                "rows are missing the 'fit' column."
+            )
+        fits = list(dict.fromkeys(rows["fit"].dropna().astype(str)))
+        if not fits:
+            return pd.DataFrame()
+        if not (self.root / PREDICTIONS_FILENAME).is_file():
+            raise FileNotFoundError(
+                f"No {PREDICTIONS_FILENAME} found under {self.root}; "
+                "pre-table sweep directories are not supported."
+            )
+        all_preds = self._load_table("predictions")
+        if all_preds.empty or "fit" not in all_preds.columns:
+            return pd.DataFrame()
+        df = all_preds[all_preds["fit"].astype(str).isin(fits)].copy()
+        if df.empty:
+            return pd.DataFrame()
+        if "output_dir" in rows.columns:
+            fit_to_out = dict(
+                zip(
+                    rows["fit"].astype(str),
+                    rows["output_dir"].astype(str),
+                    strict=False,
+                )
+            )
+            df = df.assign(output_dir=df["fit"].astype(str).map(fit_to_out))
+            rest = [col for col in df.columns if col != "output_dir"]
+            return df[["output_dir", *rest]].reset_index(drop=True)
+        return df.reset_index(drop=True)
 
 
 def read_sweep(output_root: str | Path) -> Sweep:
@@ -449,7 +893,26 @@ def read_sweep(output_root: str | Path) -> Sweep:
         ),
         "PARTIAL",
     )
-    return Sweep(root, pd.DataFrame(load_sweep_records(root)), status)
+    results = pd.DataFrame(load_sweep_records(root))
+    has_success = not results.empty and (
+        "status" not in results.columns
+        or (results["status"].astype(str) == "success").any()
+    )
+    if has_success:
+        if "fit" not in results.columns or results["fit"].isna().all():
+            raise ValueError(
+                f"Sweep inventory at {root} is missing 'fit' identifiers; "
+                "pre-table sweep directories are not supported."
+            )
+        has_tables = (root / PREDICTIONS_FILENAME).is_file() or (
+            root / FOLDS_FILENAME
+        ).is_file()
+        if not has_tables and not (root / PARTS_DIRNAME).is_dir():
+            raise FileNotFoundError(
+                f"Sweep at {root} has no run tables ({PREDICTIONS_FILENAME} / "
+                f"{FOLDS_FILENAME}); pre-table sweep directories are not supported."
+            )
+    return Sweep(root, results, status)
 
 
 def execute_decoding_sweep(
@@ -458,9 +921,7 @@ def execute_decoding_sweep(
     *,
     config: dict[str, Any],
     output_root: Path,
-    results_filename: str = RESULTS_FILENAME,
     primary_mask: PrimaryMask | None = None,
-    leaderboard_group_fields: Sequence[str] = (),
     reallocate_inner_jobs: bool = False,
     frame_post: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
     extra_outputs: (
@@ -468,16 +929,22 @@ def execute_decoding_sweep(
     ) = None,
     run_metadata: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], pd.DataFrame]:
-    """Run a decoding sweep and persist its results + resumable ``runs/`` inventory.
+    """Run a decoding sweep and persist its tables + resumable ``runs/`` inventory.
 
     Owns the study-agnostic tail shared by classical and foundation decoding:
-    job allocation, per-unit execution, the flat result table, the ``runs/``
-    inventory, and the run-status marker. Study-specific pre/post steps (p-value
-    correction, capability matrices) inject via *frame_post* / *extra_outputs*.
+    job allocation, per-unit execution, run-table merging, ``config_used.yaml``,
+    the ``runs/`` inventory (``sweep_runs.json`` + ``run_summary.json``), and
+    the run-status marker. Study-specific pre/post steps (p-value correction,
+    capability matrices) inject via *frame_post* / *extra_outputs*.
     """
+    output_root = Path(output_root)
     total_jobs = resolve_n_jobs(int(config["n_jobs"]))
+    parts_dir, prior_by_fit, finished_fits = _prepare_sweep_state(output_root)
     raw_records = _run_unit_batch(
         units,
+        output_root=output_root,
+        parts_dir=parts_dir,
+        resumable_prior={f: prior_by_fit[f] for f in finished_fits},
         total_jobs=total_jobs,
         reallocate_inner_jobs=reallocate_inner_jobs,
     )
@@ -486,9 +953,10 @@ def execute_decoding_sweep(
         failures,
         config=config,
         output_root=output_root,
-        results_filename=results_filename,
+        parts_dir=parts_dir,
+        prior_by_fit=prior_by_fit,
+        finished_fits=finished_fits,
         primary_mask=primary_mask,
-        leaderboard_group_fields=leaderboard_group_fields,
         frame_post=frame_post,
         extra_outputs=extra_outputs,
         run_metadata=run_metadata,
@@ -501,9 +969,7 @@ def execute_decoding_sweep_streaming(
     *,
     config: dict[str, Any],
     output_root: Path,
-    results_filename: str = RESULTS_FILENAME,
     primary_mask: PrimaryMask | None = None,
-    leaderboard_group_fields: Sequence[str] = (),
     reallocate_inner_jobs: bool = False,
     frame_post: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
     extra_outputs: (
@@ -516,48 +982,61 @@ def execute_decoding_sweep_streaming(
     Behaves like :func:`execute_decoding_sweep` but consumes *unit_batches* one
     batch at a time — running and then releasing each batch (and, via the
     generator, its source data container) before the next is materialized — so
-    only one scope's worth of arrays is resident at once. This keeps host memory
-    bounded to the largest single scope rather than the whole sweep. *failures*
-    is the caller-owned list of enumeration-time skips, extended in place with
-    runtime failures (so any *extra_outputs* closure over it sees them all), and
-    every batch shares the same job budget/parallelism policy as the one-shot
-    variant.
-
-    After every batch the records so far are saved to the ``runs/`` inventory
-    and the run is marked ``_PARTIAL``, so a job that breaks leaves a readable
-    record of what finished. The full outputs are written once the stream is
-    exhausted.
+    only one scope's worth of arrays is resident at once. After every batch the
+    records so far are saved to ``runs/sweep_runs.json`` and the run is marked
+    ``_PARTIAL``; per-fit Parquet parts stay in ``.parts/`` until the single
+    merge in finalization, and a resumed run treats existing parts of
+    ``status="success"`` fits as finished.
     """
+    output_root = Path(output_root)
     total_jobs = resolve_n_jobs(int(config["n_jobs"]))
+    parts_dir, prior_by_fit, finished_fits = _prepare_sweep_state(output_root)
+    resumable_prior = {f: prior_by_fit[f] for f in finished_fits}
     raw_records: list[dict[str, Any]] = []
     for batch in unit_batches:
-        raw_records.extend(
-            _run_unit_batch(
-                batch,
-                total_jobs=total_jobs,
-                reallocate_inner_jobs=reallocate_inner_jobs,
-            )
+        batch_records = _run_unit_batch(
+            batch,
+            output_root=output_root,
+            parts_dir=parts_dir,
+            resumable_prior=resumable_prior,
+            total_jobs=total_jobs,
+            reallocate_inner_jobs=reallocate_inner_jobs,
         )
-        runs_dir = Path(output_root) / RUNS_DIRNAME
+        raw_records.extend(batch_records)
+        visited = {str(r["fit"]) for r in raw_records if r.get("fit") is not None}
+        checkpoint_records = [
+            *raw_records,
+            *(
+                rec
+                for fit_id, recs in prior_by_fit.items()
+                if fit_id not in visited
+                for rec in recs
+            ),
+        ]
+        runs_dir = output_root / RUNS_DIRNAME
         runs_dir.mkdir(parents=True, exist_ok=True)
-        write_json(
-            runs_dir / SWEEP_RUNS_FILENAME,
-            _records_to_json_safe(raw_records),
-            indent=2,
-        )
-        write_run_status(output_root, "PARTIAL")
-        # Drop the batch's units (and their X arrays) before pulling the next
-        # scope so peak RSS tracks one scope, not the accumulated sweep.
+        with FileLock(runs_dir / _FINALIZE_LOCK_FILENAME):
+            write_json(
+                runs_dir / SWEEP_RUNS_FILENAME,
+                _records_to_json_safe(checkpoint_records),
+                indent=2,
+            )
+            write_run_status(output_root, "PARTIAL")
+        # Drop the batch's units (and their X arrays) and release per-batch
+        # foundation caches before pulling the next scope so peak RSS tracks
+        # one scope, not the accumulated sweep.
         del batch
+        clear_frozen_embedding_cache()
         gc.collect()
     return _finalize_sweep(
         raw_records,
         failures,
         config=config,
         output_root=output_root,
-        results_filename=results_filename,
+        parts_dir=parts_dir,
+        prior_by_fit=prior_by_fit,
+        finished_fits=finished_fits,
         primary_mask=primary_mask,
-        leaderboard_group_fields=leaderboard_group_fields,
         frame_post=frame_post,
         extra_outputs=extra_outputs,
         run_metadata=run_metadata,
@@ -567,6 +1046,9 @@ def execute_decoding_sweep_streaming(
 def _run_unit_batch(
     units: Sequence[DecodingUnit],
     *,
+    output_root: Path,
+    parts_dir: Path,
+    resumable_prior: Mapping[str, list[dict[str, Any]]],
     total_jobs: int,
     reallocate_inner_jobs: bool,
 ) -> list[dict[str, Any]]:
@@ -575,20 +1057,30 @@ def _run_unit_batch(
     if not units:
         return []
     outer_workers, inner_n_jobs = allocate_outer_inner(total_jobs, len(units))
-    if reallocate_inner_jobs and inner_n_jobs != 1:
-        for unit in units:
-            unit.experiment_config = allocate_inner_jobs(
-                unit.experiment_config, inner_n_jobs
-            )
+    prepared = [
+        replace(
+            unit,
+            experiment_config=allocate_inner_jobs(unit.experiment_config, inner_n_jobs),
+        )
+        if reallocate_inner_jobs and inner_n_jobs != 1
+        else unit
+        for unit in units
+    ]
     LOGGER.info(
         "Running %d decoding unit(s) with %d outer worker(s) (inner n_jobs=%d).",
-        len(units),
+        len(prepared),
         outer_workers,
         inner_n_jobs,
     )
+    worker = partial(
+        run_decoding_unit,
+        parts_dir=parts_dir,
+        output_root=output_root,
+        prior_by_fit=resumable_prior,
+    )
     return [
         record
-        for unit_records in run_task_batch(units, run_decoding_unit, outer_workers)
+        for unit_records in run_task_batch(prepared, worker, outer_workers)
         for record in unit_records
     ]
 
@@ -599,48 +1091,91 @@ def _finalize_sweep(
     *,
     config: dict[str, Any],
     output_root: Path,
-    results_filename: str,
+    parts_dir: Path,
+    prior_by_fit: Mapping[str, list[dict[str, Any]]],
+    finished_fits: set[str],
     primary_mask: PrimaryMask | None,
-    leaderboard_group_fields: Sequence[str],
     frame_post: Callable[[pd.DataFrame], pd.DataFrame] | None,
     extra_outputs: Callable[[pd.DataFrame, list[dict[str, Any]], Path], None] | None,
     run_metadata: dict[str, Any] | None,
 ) -> tuple[list[dict[str, Any]], pd.DataFrame]:
-    """Persist the sweep's flat result table + resumable ``runs/`` inventory."""
-    failures.extend(
-        record for record in raw_records if record.get("status") == "failed"
-    )
-
-    frame = pd.DataFrame(raw_records)
-    if frame_post is not None and not frame.empty:
-        frame = frame_post(frame)
-    # Persist and return the post-processed records (e.g. with FDR columns) so a
-    # --reports-only pass reproduces byte-identical reports from disk.
-    records = _records_to_json_safe(frame.to_dict("records")) if not frame.empty else []
-
+    """Merge run tables once and persist ``config_used.yaml`` + ``runs/`` inventory."""
     output_root = Path(output_root)
     runs_dir = output_root / RUNS_DIRNAME
-    runs_dir.mkdir(parents=True, exist_ok=True)
-    frame.to_csv(output_root / results_filename, index=False)
-    pd.DataFrame(failures).to_csv(output_root / FAILURES_FILENAME, index=False)
-    (output_root / CONFIG_SNAPSHOT_FILENAME).write_text(
-        yaml.safe_dump(redact_sensitive(config), sort_keys=False),
-        encoding="utf-8",
-    )
-    write_json(runs_dir / SWEEP_RUNS_FILENAME, records, indent=2)
-    write_json(
-        runs_dir / LEADERBOARD_FILENAME,
-        build_leaderboard(records, leaderboard_group_fields),
-        indent=2,
-    )
-    if extra_outputs is not None:
-        extra_outputs(frame, records, output_root)
+    visited = {str(r["fit"]) for r in raw_records if r.get("fit") is not None}
+    resumed = {
+        str(r["fit"])
+        for r in raw_records
+        if r.get("status") == "success"
+        and r.get("reason") == "resumed"
+        and r.get("fit") is not None
+    }
+    merge_fits = {
+        str(r["fit"])
+        for r in raw_records
+        if r.get("fit") is not None and (r.get("status") == "success" or "model" in r)
+    } | finished_fits
+    replace_fits = visited - resumed
 
-    write_run_summary(
-        output_root,
-        records,
-        failures,
-        primary_mask=primary_mask,
-        run_metadata=run_metadata,
-    )
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    with FileLock(runs_dir / _FINALIZE_LOCK_FILENAME):
+        fit_meta, provenance, part_paths = _merge_fit_parts(
+            output_root,
+            parts_dir,
+            merge_fits=merge_fits,
+            replace_fits=replace_fits,
+        )
+
+        # Re-read on-disk inventory inside the lock so concurrent finalizations
+        # do not overwrite each other's unvisited records.
+        merged_prior = dict(prior_by_fit)
+        if (runs_dir / SWEEP_RUNS_FILENAME).is_file():
+            on_disk: dict[str, list[dict[str, Any]]] = {}
+            for rec in load_sweep_records(output_root):
+                if rec.get("fit"):
+                    on_disk.setdefault(str(rec["fit"]), []).append(dict(rec))
+            merged_prior.update(on_disk)
+        all_records = [
+            *raw_records,
+            *(
+                rec
+                for fit_id, recs in merged_prior.items()
+                if fit_id not in visited
+                for rec in recs
+            ),
+        ]
+        skipped = list(failures)
+        failures.extend(
+            record for record in all_records if record.get("status") == "failed"
+        )
+
+        frame = pd.DataFrame(all_records)
+        if frame_post is not None and not frame.empty:
+            frame = frame_post(frame)
+        # Persist and return the post-processed records (e.g. with FDR columns) so a
+        # --reports-only pass reproduces byte-identical reports from disk.
+        records = (
+            _records_to_json_safe(frame.to_dict("records")) if not frame.empty else []
+        )
+
+        (output_root / CONFIG_SNAPSHOT_FILENAME).write_text(
+            yaml.safe_dump(redact_sensitive(config), sort_keys=False),
+            encoding="utf-8",
+        )
+        write_json(runs_dir / SWEEP_RUNS_FILENAME, records, indent=2)
+        if extra_outputs is not None:
+            extra_outputs(frame, records, output_root)
+
+        write_run_summary(
+            output_root,
+            records,
+            failures,
+            primary_mask=primary_mask,
+            run_metadata=run_metadata,
+            fit_meta=fit_meta,
+            provenance=provenance,
+            skipped=skipped,
+        )
+        # Delete per-fit bundles only after run_summary.json persists fit_meta.
+        _cleanup_fit_parts(parts_dir, part_paths)
     return records, frame

@@ -438,20 +438,21 @@ def _get_unit_blocks(df: pd.DataFrame, unit: str, suffix: str = "") -> list[np.n
     return [np.flatnonzero(values == v) for v in pd.unique(values)]
 
 
+def unit_column(unit: str | None) -> str:
+    """Map an inference-unit name to its prediction column name."""
+    if unit in {None, "sample", "epoch"}:
+        return "SampleID"
+    if unit == "group":
+        return "Group"
+    if unit in {"subject", "session", "site"}:
+        return unit.capitalize()
+    return str(unit)
+
+
 def _resolve_unit_values(df: pd.DataFrame, unit: str, suffix: str = "") -> np.ndarray:
-    """Extract the column identifying individual units with fallback logic."""
-    valid_units = {"sample", "epoch", "group", "subject", "session", "site"}
-    if unit in {"sample", "epoch"}:
-        col = "SampleID"
-    elif unit == "group":
-        col = f"Group{suffix}"
-    elif unit in valid_units:
-        col = f"{unit.capitalize()}{suffix}"
-    else:
-        # Custom inference units are stored in result metadata as their source
-        # column name (for example ``group_id``). Model comparisons suffix
-        # columns from each prediction frame during the paired merge.
-        col = f"{unit}{suffix}"
+    """Extract the column identifying individual units."""
+    base = unit_column(unit)
+    col = base if base == "SampleID" else f"{base}{suffix}"
 
     if col not in df:
         normalized = {str(column).casefold(): column for column in df.columns}
