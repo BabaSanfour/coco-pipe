@@ -15,6 +15,7 @@ import pandas as pd
 from coco_pipe.io import load_object, save_object
 
 from .geometry import (
+    _uniform_time_step,
     trajectory_acceleration,
     trajectory_auc_speed,
     trajectory_cohesion,
@@ -81,9 +82,16 @@ class TrajectoryResult:
         ("max_curvature", lambda traj, t: float(np.max(trajectory_curvature(traj)))),
         (
             "mean_acceleration",
-            lambda traj, t: float(np.mean(trajectory_acceleration(traj))),
+            lambda traj, t: float(
+                np.mean(trajectory_acceleration(traj, dt=_uniform_time_step(t)))
+            ),
         ),
-        ("mean_jerk", lambda traj, t: float(np.mean(trajectory_jerk(traj)))),
+        (
+            "mean_jerk",
+            lambda traj, t: float(
+                np.mean(trajectory_jerk(traj, dt=_uniform_time_step(t)))
+            ),
+        ),
         (
             "mean_turning_angle",
             lambda traj, t: float(np.mean(trajectory_turning_angle(traj))),
@@ -445,6 +453,17 @@ class TrajectoryResult:
         (``dispersion``) are only defined over a set of trials, so they are
         computed per condition and repeated across that condition's trials.
 
+        Each metric is placed on its own time convention:
+
+        - ``speed`` (length ``n_times - 1``): ``times[:-1]``, matching
+          :func:`trajectory_speed`.
+        - ``curvature`` and ``turning_angle`` (length ``n_times - 2``):
+          interior vertices ``times[1:-1]``.
+        - ``acceleration``, ``jerk``, ``distance_from_center``,
+          ``dispersion``, ``displacement``, ``path_length``: full ``times``.
+        - ``acceleration`` and ``jerk`` use the uniform time step from
+          ``self.times``.
+
         Returns
         -------
         pd.DataFrame
@@ -452,8 +471,10 @@ class TrajectoryResult:
         """
         funcs = {
             "speed": lambda tr, t: trajectory_speed(tr, time=t),
-            "acceleration": lambda tr, t: trajectory_acceleration(tr),
-            "jerk": lambda tr, t: trajectory_jerk(tr),
+            "acceleration": lambda tr, t: trajectory_acceleration(
+                tr, dt=_uniform_time_step(t)
+            ),
+            "jerk": lambda tr, t: trajectory_jerk(tr, dt=_uniform_time_step(t)),
             "curvature": lambda tr, t: trajectory_curvature(tr),
             "turning_angle": lambda tr, t: trajectory_turning_angle(tr),
             "distance_from_center": lambda tr, t: trajectory_distance_from_center(tr),
@@ -461,8 +482,13 @@ class TrajectoryResult:
             "displacement": lambda tr, t: trajectory_displacement(tr, final=False),
             "path_length": lambda tr, t: trajectory_path_length(tr, cumulative=True),
         }
+        time_axes = {
+            "speed": lambda t: t[:-1],
+            "curvature": lambda t: t[1:-1],
+            "turning_angle": lambda t: t[1:-1],
+        }
         rows = []
-        n_trials, n_times, _ = self.trajectories.shape
+        n_trials = self.trajectories.shape[0]
         for metric in metrics:
             if metric not in funcs:
                 raise ValueError(
@@ -484,8 +510,13 @@ class TrajectoryResult:
             else:
                 vals = np.asarray(funcs[metric](self.trajectories, self.times))
 
+            metric_times = time_axes.get(metric, lambda t: t)(self.times)
             n_vals = vals.shape[1]
-            time_offset = n_times - n_vals
+            if metric_times.shape[0] != n_vals:
+                raise ValueError(
+                    f"Time axis for {metric!r} has length {metric_times.shape[0]}, "
+                    f"expected {n_vals}."
+                )
 
             for tr_idx in range(n_trials):
                 sub = self.subjects[tr_idx]
@@ -496,7 +527,7 @@ class TrajectoryResult:
                             "subject": sub,
                             "condition": cond,
                             "trial": tr_idx,
-                            "time": self.times[t_idx + time_offset],
+                            "time": metric_times[t_idx],
                             "metric": metric,
                             "value": float(vals[tr_idx, t_idx]),
                         }

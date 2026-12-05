@@ -65,6 +65,19 @@ __all__ = [
 ]
 
 
+def _uniform_time_step(time: np.ndarray) -> float:
+    """Return the uniform positive step of a 1D strictly increasing time axis."""
+    time_arr = np.asarray(time, dtype=float)
+    if time_arr.ndim != 1 or time_arr.size < 2:
+        raise ValueError("`time` must be a 1D array with at least two time points.")
+    diffs = np.diff(time_arr)
+    if not np.all(np.isfinite(diffs)) or np.any(diffs <= 0):
+        raise ValueError("`time` must be finite and strictly increasing.")
+    if not np.allclose(diffs, diffs[0], rtol=1e-4, atol=1e-9):
+        raise ValueError("`time` must be uniformly spaced for this metric.")
+    return float(diffs[0])
+
+
 def _validate_trajectory_array(traj: np.ndarray, min_timepoints: int = 2) -> np.ndarray:
     """Validate generic trajectory inputs with time on axis ``-2``."""
     traj = np.asarray(traj, dtype=float)
