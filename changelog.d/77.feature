@@ -1,1 +1,1 @@
-Added `detail="summary"` to `make_decoding_report` in `coco_pipe.report` to build compact classical decoding sweep reports without per-result diagnostic tabs, mode comparison figures, or per-row QC conditional-drop tables.
+Added `detail="summary"` to `make_decoding_report` and `drop_details=False` to `build_qc_section` in `coco_pipe.report` to build compact classical decoding sweep reports without per-result diagnostic tabs, mode comparison figures, or per-row QC conditional-drop tables.

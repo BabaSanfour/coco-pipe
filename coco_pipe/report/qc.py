@@ -54,6 +54,7 @@ def build_qc_section(
     *,
     compact: bool = False,
     page_size: int = 10,
+    drop_details: bool = True,
 ) -> Section:
     """Build the standardised QC drop-log report section.
 
@@ -65,6 +66,8 @@ def build_qc_section(
         Paginate long detail tables when ``True``.
     page_size:
         Number of rows shown per page in compact tables.
+    drop_details:
+        Include the per-row conditional-drops table when ``True``.
 
     Returns
     -------
@@ -169,7 +172,7 @@ def build_qc_section(
             compact=compact,
             page_size=page_size,
         )
-        if drop_rows:
+        if drop_details and drop_rows:
             _add_qc_table(
                 section,
                 pd.DataFrame(drop_rows),

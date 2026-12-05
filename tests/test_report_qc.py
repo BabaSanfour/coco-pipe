@@ -76,6 +76,11 @@ def test_build_qc_section_full():
     assert titles[6] == "Family-Level Quality Summary"
     assert titles[7] == "Pruned Descriptor Columns"
 
+    no_drops = build_qc_section(qc_res, drop_details=False)
+    assert "Conditional Drops by family" not in [
+        getattr(e, "title", None) for e in no_drops.children
+    ]
+
 
 def test_build_qc_section_compacts_long_tables_and_filters_zero_missingness():
     qc_res = QCResult(
