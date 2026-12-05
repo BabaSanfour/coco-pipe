@@ -13,8 +13,9 @@ from sklearn.base import BaseEstimator, ClassifierMixin, TransformerMixin
 from sklearn.utils.metadata_routing import AutoRequestMixin
 from sklearn.utils.validation import check_is_fitted
 
+from ._base import validate_precision
 from ._channels import normalize_channel_names
-from ._prepare import _ADAPT_CACHE, prepare_backend
+from ._prepare import clear_adapt_cache, prepare_backend
 
 # The embeddings of one frozen backbone, by window content: each fold of a
 # cross-validation, and each head on that backbone, embeds a window once instead
@@ -26,7 +27,7 @@ _FROZEN_EMBEDDING_CACHE: dict[str, Any] = {"fingerprint": None, "rows": {}}
 def clear_frozen_embedding_cache() -> None:
     """Empty the shared frozen-backbone embedding and adapted-window caches."""
     _FROZEN_EMBEDDING_CACHE.update(fingerprint=None, rows={})
-    _ADAPT_CACHE.update(rates=None, rows={})
+    clear_adapt_cache()
 
 
 def _trained_state(module: Any) -> dict[str, Any]:
@@ -105,14 +106,16 @@ class FrozenBackboneTransformer(BaseEstimator, TransformerMixin):
         """Stable identity of this deterministic window->embedding mapping.
 
         The cache is shared by every transformer in the process, so the key
-        holds everything that changes the embedding: the backend and its
-        keyword arguments (checkpoint revision, channel interpolation, ...) too.
+        holds everything that changes the embedding: the backend, its sampling
+        rates, and its keyword arguments (checkpoint revision, channel
+        interpolation, ...) too.
         """
         return json.dumps(
             [
                 self.model_key,
                 self.backend,
                 self.pooling,
+                self.prepared_.source_sfreq,
                 self.prepared_.target_sfreq,
                 self.prepared_.ch_names,
                 self.backend_kwargs or {},
@@ -123,22 +126,28 @@ class FrozenBackboneTransformer(BaseEstimator, TransformerMixin):
 
     def transform(self, X: np.ndarray) -> np.ndarray:
         check_is_fitted(self)
-        adapted = self.prepared_.adapt(X, cache=True)
         if not self.cache_embeddings:
+            adapted = self.prepared_.adapt(X, cache=True)
             values = np.asarray(self.backend_.transform(adapted))
             return values.reshape(len(values), -1)
 
+        values = np.asarray(X, dtype=np.float32)
         fingerprint = self._fingerprint()
         if _FROZEN_EMBEDDING_CACHE["fingerprint"] != fingerprint:
             _FROZEN_EMBEDDING_CACHE.update(fingerprint=fingerprint, rows={})
         cache = _FROZEN_EMBEDDING_CACHE["rows"]
         keys = [
-            hashlib.sha256(np.ascontiguousarray(row).tobytes()).hexdigest()
-            for row in adapted
+            (row.shape, hashlib.sha256(np.ascontiguousarray(row).tobytes()).hexdigest())
+            for row in values
         ]
-        missing = [i for i, key in enumerate(keys) if key not in cache]
+        missing = list(
+            {key: i for i, key in enumerate(keys) if key not in cache}.values()
+        )
         if missing:
-            computed = np.asarray(self.backend_.transform(adapted[missing]))
+            # Skip the window resampling cache: the smaller embeddings are
+            # already cached here, so avoid hashing and storing windows twice.
+            adapted = self.prepared_.adapt(values[missing], cache=False)
+            computed = np.asarray(self.backend_.transform(adapted))
             computed = computed.reshape(len(computed), -1)
             for offset, index in enumerate(missing):
                 cache[keys[index]] = computed[offset]
@@ -229,6 +238,8 @@ class FoundationClassifier(AutoRequestMixin, ClassifierMixin, BaseEstimator):
 
         if sample_weight is not None and self.class_weight is not None:
             raise ValueError("sample_weight needs class_weight=None.")
+        trainer = dict(self.trainer or {})
+        precision = validate_precision(trainer.get("precision", "fp32"))
         # Seed torch so random_state controls head init, dropout, and batch
         # shuffling — not just the group split.
         torch.manual_seed(self.random_state)
@@ -275,7 +286,6 @@ class FoundationClassifier(AutoRequestMixin, ClassifierMixin, BaseEstimator):
             backend_kwargs=backend_kwargs,
         )
         self.backend_ = self.prepared_.backend
-        trainer = dict(self.trainer or {})
         self.backend_.fit(
             self.prepared_.adapt(X, cache=True),
             # the network's outputs are classes_ in order: train on their indices
@@ -297,7 +307,7 @@ class FoundationClassifier(AutoRequestMixin, ClassifierMixin, BaseEstimator):
             focal_gamma=trainer.get("focal_gamma"),
             probe_epochs=trainer.get("probe_epochs", 0),
             probe_lr=trainer.get("probe_lr"),
-            precision=trainer.get("precision", "fp32"),
+            precision=precision,
         )
         self.checkpoint_path_ = None
         checkpoint = dict(self.checkpoints or {})

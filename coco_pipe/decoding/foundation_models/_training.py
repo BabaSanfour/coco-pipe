@@ -9,7 +9,7 @@ import torch.nn.functional as F
 from skorch import NeuralNetClassifier, NeuralNetRegressor
 from skorch.utils import TeeGenerator
 
-from ._base import autocast_context
+from ._base import precision_context, validate_precision
 
 
 class FocalLoss(torch.nn.Module):
@@ -133,14 +133,37 @@ class _SampleWeightedLoss:
 
 
 class _MixedPrecision:
-    """Run forward passes under autocast; losses and optimizer stay fp32."""
+    """Scope CUDA TF32 flags and bfloat16 autocast; losses and optimizer stay fp32."""
 
     precision: str = "fp32"
 
+    def __init__(self, *args, precision: str = "fp32", **kwargs):
+        validated = validate_precision(precision)
+        super().__init__(*args, **kwargs)
+        self.precision = validated
+
     def infer(self, x, **fit_params):
-        with autocast_context(self.device, self.precision):
+        with precision_context(self.device, self.precision):
             y_pred = super().infer(x, **fit_params)
-        return y_pred.float() if isinstance(y_pred, torch.Tensor) else y_pred
+        if isinstance(y_pred, torch.Tensor) and y_pred.is_floating_point():
+            return y_pred.float()
+        if isinstance(y_pred, tuple):
+            return tuple(
+                part.float()
+                if isinstance(part, torch.Tensor) and part.is_floating_point()
+                else part
+                for part in y_pred
+            )
+        return y_pred
+
+    def train_step_single(self, batch, **fit_params):
+        mode = validate_precision(self.precision)
+        # Keep CUDA TF32 flags consistent across forward and backward passes
+        # while scoping bfloat16 autocast strictly to infer() (losses,
+        # backward, and optimizer steps stay outside autocast).
+        tf32_mode = "fp32" if mode == "fp32" else "tf32"
+        with precision_context(self.device, tf32_mode):
+            return super().train_step_single(batch, **fit_params)
 
 
 class Classifier(_MixedPrecision, _SampleWeightedLoss, NeuralNetClassifier):

@@ -14,7 +14,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from contextlib import contextmanager, nullcontext
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from sklearn.base import BaseEstimator, TransformerMixin
@@ -72,13 +72,58 @@ def seeded(seed: int):
         yield
 
 
-def autocast_context(device: str, precision: str = "fp32"):
-    """Return CUDA bfloat16 autocast when requested on CUDA, else a no-op."""
-    if precision == "bf16" and str(device).startswith("cuda"):
-        import torch
+VALID_PRECISIONS: tuple[str, ...] = ("fp32", "tf32", "bf16")
+PrecisionMode = Literal["fp32", "tf32", "bf16"]
 
-        return torch.autocast("cuda", dtype=torch.bfloat16)
-    return nullcontext()
+
+def validate_precision(precision: Any) -> PrecisionMode:
+    """Validate and return a numeric precision mode."""
+    if not isinstance(precision, str) or precision not in VALID_PRECISIONS:
+        raise ValueError(
+            f"precision must be one of {VALID_PRECISIONS}, got {precision!r}."
+        )
+    return precision  # type: ignore[return-value]
+
+
+@contextmanager
+def precision_context(device: str, precision: str = "fp32"):
+    """Scope CUDA numeric precision (TF32 flags and bfloat16 autocast).
+
+    Applies only on CUDA; on CPU and MPS, validates ``precision`` and yields
+    without mutating global CUDA flags. On CUDA:
+
+    - ``"fp32"`` disables ``cuda.matmul.allow_tf32`` and ``cudnn.allow_tf32``
+      inside the context for strict float32, restoring the prior flags on exit.
+    - ``"tf32"`` enables ``cuda.matmul.allow_tf32`` and ``cudnn.allow_tf32``
+      inside the context without autocast, restoring the prior flags on exit.
+    - ``"bf16"`` enables ``torch.autocast("cuda", dtype=torch.bfloat16)`` and
+      TF32 for residual float32 ops inside the context, restoring the prior
+      flags on exit. Pre-Ampere CUDA GPUs emulate bfloat16 slowly rather than
+      raising an error.
+    """
+    mode = validate_precision(precision)
+    if not str(device).startswith("cuda"):
+        yield
+        return
+
+    import torch
+
+    prev_matmul_tf32 = torch.backends.cuda.matmul.allow_tf32
+    prev_cudnn_tf32 = torch.backends.cudnn.allow_tf32
+    allow_tf32 = mode in ("tf32", "bf16")
+    torch.backends.cuda.matmul.allow_tf32 = allow_tf32
+    torch.backends.cudnn.allow_tf32 = allow_tf32
+    autocast = (
+        torch.autocast("cuda", dtype=torch.bfloat16)
+        if mode == "bf16"
+        else nullcontext()
+    )
+    try:
+        with autocast:
+            yield
+    finally:
+        torch.backends.cuda.matmul.allow_tf32 = prev_matmul_tf32
+        torch.backends.cudnn.allow_tf32 = prev_cudnn_tf32
 
 
 def resolve_revision(repo_id: str, revision: str | None = None, **hub_kwargs) -> str:
@@ -286,10 +331,14 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
             focal_gamma : float or None, default None
             probe_epochs : int, default 0
             probe_lr : float or None, default None
-            precision : {"fp32", "bf16"}, default "fp32"
-                Numeric precision on CUDA; ``"bf16"`` runs forward passes under
-                bfloat16 autocast while keeping losses and the optimizer in
-                fp32. Has no effect on CPU.
+            precision : {"fp32", "tf32", "bf16"}, default "fp32"
+                Numeric precision on CUDA: ``"fp32"`` enforces strict float32
+                (disabling TF32 inside the context); ``"tf32"`` enables TF32
+                matmuls and cuDNN ops; ``"bf16"`` runs forward passes under
+                bfloat16 autocast (with TF32 for residual float32 ops) while
+                keeping losses and the optimizer in fp32. Applies only on CUDA
+                (CPU and MPS are unaffected); pre-Ampere CUDA GPUs emulate
+                bfloat16 slowly rather than raising an error.
             sample_weight : array of shape (n_samples,) or None
                 Weights of each sample's loss, rescaled to average 1; not
                 with ``class_weight``.
@@ -318,6 +367,15 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
     def device(self) -> str:
         """The torch device string this backend lives on."""
         return self._device
+
+    @property
+    def precision(self) -> PrecisionMode:
+        """The CUDA numeric precision mode (``"fp32"``, ``"tf32"``, or ``"bf16"``)."""
+        return self._precision
+
+    @precision.setter
+    def precision(self, value: str) -> None:
+        self._precision = validate_precision(value)
 
     def checkpoint_components(self) -> dict:
         """Restorable torch modules keyed by name (state-dict layout).
@@ -434,7 +492,7 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
         sample_weight = fit_params.pop("sample_weight", None)
         if sample_weight is not None and class_weight is not None:
             raise ValueError("Pass sample_weight or class_weight, not both.")
-        self._precision = fit_params.get("precision", "fp32")
+        self.precision = fit_params.get("precision", "fp32")
         if self.signal_metadata_ is None:
             raise RuntimeError(
                 "fit() requires signal_metadata declared at load() time via "
@@ -578,7 +636,7 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
             net_kwargs["accumulate_grad_batches"] = accumulate
 
         def build_net(max_epochs, lr, callbacks):
-            net = net_cls(
+            return net_cls(
                 module=self._get_skorch_module(),
                 module__backend=self,
                 module__output_dim=out_dim,
@@ -593,10 +651,9 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
                 # by condition and subject: batches of one class collapse the fit
                 iterator_train__shuffle=True,
                 callbacks=callbacks,
+                precision=self._precision,
                 **net_kwargs,
             )
-            net.precision = self._precision
-            return net
 
         probe_epochs = int(fit_params.get("probe_epochs", 0))
         if probe_epochs:
@@ -685,12 +742,12 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
 
     @contextmanager
     def _no_grad(self):
-        """Enter inference: eval mode, no grad, and CUDA autocast when enabled."""
+        """Enter inference: eval mode, no grad, and scoped CUDA precision."""
         import torch
 
         for module in self.checkpoint_components().values():
             module.eval()
-        with torch.no_grad(), autocast_context(self._device, self._precision):
+        with torch.no_grad(), precision_context(self._device, self._precision):
             yield
 
     def _get_skorch_module(self):

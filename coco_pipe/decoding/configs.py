@@ -13,9 +13,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ._constants import MetricTask
+from .foundation_models._base import PrecisionMode, validate_precision
 
 # --- Base Schemas ---
 
@@ -761,14 +762,23 @@ class TrainerConfig(BaseModel):
     probe_lr: float | None = Field(
         None, gt=0, description="Learning rate of the probe phase. Defaults to lr."
     )
-    precision: Literal["fp32", "bf16"] = Field(
+    precision: PrecisionMode = Field(
         "fp32",
         description=(
-            "Numeric precision on CUDA ('fp32' or 'bf16'). 'bf16' runs forward "
-            "passes under bfloat16 autocast while keeping losses and the optimizer "
-            "in fp32. Has no effect on CPU."
+            "Numeric precision on CUDA ('fp32', 'tf32', or 'bf16'). 'fp32' "
+            "disables TF32 within the context for strict float32; 'tf32' "
+            "enables CUDA TF32 matmuls and cuDNN ops; 'bf16' runs forward "
+            "passes under bfloat16 autocast (with TF32 for residual float32 "
+            "ops) while keeping losses and the optimizer in fp32. Applies "
+            "only on CUDA (CPU and MPS are unaffected). Pre-Ampere CUDA GPUs "
+            "emulate bf16 slowly rather than raising an error."
         ),
     )
+
+    @field_validator("precision", mode="before")
+    @classmethod
+    def _validate_precision(cls, value: Any) -> PrecisionMode:
+        return validate_precision(value)
 
     @model_validator(mode="after")
     def _early_stopping_needs_validation(self) -> TrainerConfig:

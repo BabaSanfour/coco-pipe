@@ -111,18 +111,11 @@ def load(
             f'To install: pip install "coco-pipe[{extra}]"'
         )
 
-    resolved_device = resolve_device(device)
-    if resolved_device.startswith("cuda"):
-        import torch
-
-        torch.backends.cuda.matmul.allow_tf32 = True
-        torch.backends.cudnn.allow_tf32 = True
-
     backend_obj = backend_cls.load(
         model_key,
         spec,
         n_outputs=n_outputs,
-        device=resolved_device,
+        device=resolve_device(device),
         train_mode=train_mode,
         **backend_kwargs,
     )

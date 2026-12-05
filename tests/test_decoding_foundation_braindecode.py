@@ -170,15 +170,90 @@ def test_fit_predict_and_reset_head(offline):
     assert backend.predict_proba(X).shape == (4, 2)
 
     backend.reset_head(3)
-    backend.fit(
-        X,
-        np.array([0, 1, 2, 0]),
-        max_epochs=1,
-        validation_fraction=0.0,
-        precision="bf16",
-    )
-    assert backend.predict(X).shape == (4,)
+    backend.fit(X, np.array([0, 1, 2, 0]), max_epochs=1, validation_fraction=0.0)
     assert backend.predict_proba(X).shape == (4, 3)
+
+
+def test_cpu_precision_modes_match_fp32():
+    from coco_pipe.decoding.configs import TrainerConfig
+
+    assert TrainerConfig().precision == "fp32"
+    for mode in ("fp32", "tf32", "bf16"):
+        assert TrainerConfig(precision=mode).precision == mode
+
+    X = (
+        np.random.default_rng(0)
+        .normal(scale=20.0, size=(8, 19, 256))
+        .astype(np.float32)
+    )
+    y = np.repeat([0, 1], 4)
+
+    prev_matmul_tf32 = torch.backends.cuda.matmul.allow_tf32
+    prev_cudnn_tf32 = torch.backends.cudnn.allow_tf32
+
+    probas = {}
+    preds = {}
+    for mode in ("fp32", "tf32", "bf16"):
+        clf = FoundationClassifier(
+            "eegnet",
+            device="cpu",
+            sfreq=128.0,
+            ch_names=DEFAULT_CHANNELS,
+            backend_kwargs={"pretrained": False, "seed": 0},
+            trainer={
+                "max_epochs": 2,
+                "batch_size": 4,
+                "validation_fraction": 0.0,
+                "precision": mode,
+            },
+            random_state=42,
+        ).fit(X, y)
+        probas[mode] = clf.predict_proba(X)
+        preds[mode] = clf.predict(X)
+        assert probas[mode].dtype == np.float32
+
+    np.testing.assert_array_equal(probas["tf32"], probas["fp32"])
+    np.testing.assert_array_equal(probas["bf16"], probas["fp32"])
+    np.testing.assert_array_equal(preds["tf32"], preds["fp32"])
+    np.testing.assert_array_equal(preds["bf16"], preds["fp32"])
+    assert torch.backends.cuda.matmul.allow_tf32 is prev_matmul_tf32
+    assert torch.backends.cudnn.allow_tf32 is prev_cudnn_tf32
+
+
+def test_invalid_precision_raises_value_error(offline):
+    from coco_pipe.decoding.configs import TrainerConfig
+
+    with pytest.raises(ValueError, match="precision"):
+        TrainerConfig(precision="fp16")
+
+    X = (
+        np.random.default_rng(0)
+        .normal(scale=20.0, size=(8, 19, 256))
+        .astype(np.float32)
+    )
+    y = np.repeat([0, 1], 4)
+    clf = FoundationClassifier(
+        "eegnet",
+        device="cpu",
+        sfreq=128.0,
+        ch_names=DEFAULT_CHANNELS,
+        backend_kwargs={"pretrained": False, "seed": 0},
+        trainer={"max_epochs": 1, "validation_fraction": 0.0, "precision": "fp16"},
+    )
+    with pytest.raises(ValueError, match="precision"):
+        clf.fit(X, y)
+
+    backend, X_cb = _load("cbramod", "full")
+    with pytest.raises(ValueError, match="precision"):
+        backend.fit(
+            X_cb,
+            np.array([0, 1, 0, 1]),
+            max_epochs=1,
+            validation_fraction=0.0,
+            precision="fp16",
+        )
+    with pytest.raises(ValueError, match="precision"):
+        backend.precision = "fp16"
 
 
 @pytest.mark.parametrize("model_key", ["cbramod", "ctnet"])

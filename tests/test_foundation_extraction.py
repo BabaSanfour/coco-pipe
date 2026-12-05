@@ -5,6 +5,7 @@ import torch
 from coco_pipe.decoding._specs import SignalMetadata
 from coco_pipe.decoding.foundation_models import (
     FoundationEmbeddingExtractor,
+    FrozenBackboneTransformer,
     check_capability,
     clear_frozen_embedding_cache,
     normalize_channel_names,
@@ -99,9 +100,7 @@ def test_labram_capability_needs_known_channels():
     assert known.status == "available"
 
 
-def test_prepare_backend_and_adapt_paths(monkeypatch):
-    import mne
-
+def test_prepare_backend_and_adapt_paths():
     from coco_pipe.decoding.foundation_models._prepare import prepare_backend
 
     # 1. ValueError on invalid ndim
@@ -120,46 +119,78 @@ def test_prepare_backend_and_adapt_paths(monkeypatch):
             ch_names=[f"ch{i}" for i in range(19)],
         )
 
-    # 2. Resampling path in PreparedBackend.adapt(), with cache reuse and row order
-    rng = np.random.default_rng(0)
-    X = rng.normal(scale=20.0, size=(3, 4, 100)).astype(np.float32)
-    ch4 = [f"ch{i}" for i in range(4)]
+    # 2. Resampling path in PreparedBackend.adapt()
+    X = np.zeros((2, 19, 100), dtype=np.float32)
+    ch19 = [f"ch{i}" for i in range(19)]
     fake_model = FakeFoundationModel()
     prepared = prepare_backend(
         "cbramod",
         X,
         sfreq=100.0,
-        ch_names=ch4,
+        ch_names=ch19,
         model=fake_model,
     )
     assert prepared.source_sfreq == 100.0
     assert prepared.target_sfreq == 200.0
 
-    calls = 0
-    real_resample = mne.filter.resample
-
-    def counted(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        return real_resample(*args, **kwargs)
-
-    monkeypatch.setattr(mne.filter, "resample", counted)
-    clear_frozen_embedding_cache()
-    fresh = prepared.adapt(X)
+    adapted = prepared.adapt(X)
     # 100 samples at 100 Hz resampled to 200 Hz -> 200 samples
-    assert fresh.shape == (3, 4, 200)
-    assert fresh.dtype == np.float32
-    # cached: the same values, each window resampled once, in any row order
-    np.testing.assert_array_equal(prepared.adapt(X, cache=True), fresh)
-    order = [2, 0, 1]
-    np.testing.assert_array_equal(prepared.adapt(X[order], cache=True), fresh[order])
-    assert calls == 2
+    assert adapted.shape[-1] == 200
 
     # 3. Fallback channel_adaptation when backend doesn't have get_channel_adaptation
     # FakeFoundationModel has no get_channel_adaptation
     adapt_dict = prepared.channel_adaptation()
     assert adapt_dict["source_channels"] == prepared.ch_names
     assert adapt_dict["interpolated_channels"] == []
+
+
+@pytest.mark.parametrize("cache_embeddings", [False, True])
+def test_resampled_transformer_cache_matches_uncached_and_row_reordering(
+    offline, cache_embeddings
+):
+    pytest.importorskip("braindecode")
+
+    rng = np.random.default_rng(0)
+    X = rng.normal(scale=20.0, size=(3, 4, 100)).astype(np.float32)
+    ch_names = ["Fp1", "Fp2", "Cz", "Pz"]
+
+    clear_frozen_embedding_cache()
+    uncached = (
+        FoundationEmbeddingExtractor(
+            "cbramod",
+            device="cpu",
+            pretrained=False,
+            seed=0,
+            normalize_embeddings=False,
+        )
+        .extract(X, signal_metadata=SignalMetadata(sfreq=100.0, ch_names=ch_names))
+        .window_embeddings
+    )
+
+    transformer = FrozenBackboneTransformer(
+        "cbramod",
+        device="cpu",
+        sfreq=100.0,
+        ch_names=ch_names,
+        cache_embeddings=cache_embeddings,
+        backend_kwargs={"pretrained": False, "seed": 0},
+    ).fit(X)
+
+    first = transformer.transform(X)
+    np.testing.assert_allclose(first, uncached, rtol=1e-6, atol=1e-6)
+    np.testing.assert_array_equal(transformer.transform(X), first)
+
+    order = [2, 0, 1]
+    np.testing.assert_array_equal(transformer.transform(X[order]), first[order])
+    dup_order = [2, 0, 2, 1]
+    np.testing.assert_array_equal(transformer.transform(X[dup_order]), first[dup_order])
+
+    clear_frozen_embedding_cache()
+    np.testing.assert_allclose(transformer.transform(X), uncached, rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(
+        transformer.transform(X[order]), uncached[order], rtol=1e-6, atol=1e-6
+    )
+    clear_frozen_embedding_cache()
 
 
 def test_prepare_backend_fallback_binding():
