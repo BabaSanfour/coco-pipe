@@ -162,37 +162,33 @@ def _align_non_obs(
     if join not in {"exact", "inner"}:
         raise ValueError("`join` must be 'exact' or 'inner'.")
 
-    keep_by_dim: dict[str, list[Any]] = {}
-    for dim in base.dims:
-        if dim == "obs" or dim not in base.indexes:
-            continue
-        if any(dim not in array.indexes for array in arrays):
+    for dim in (d for d in base.dims if d != "obs"):
+        labelled = [dim in array.indexes for array in arrays]
+        if any(labelled) != all(labelled):
             raise ValueError(f"Some containers have no '{dim}' labels.")
-        labels = [array.indexes[dim].tolist() for array in arrays]
-        if join == "inner":
-            shared = set.intersection(*(set(values) for values in labels))
-            keep = [value for value in labels[0] if value in shared]
-            if not keep:
-                raise ValueError(f"The containers share no '{dim}' label.")
-        elif any(set(values) != set(labels[0]) for values in labels[1:]):
+        if not labelled[0]:
+            if any(array.sizes[dim] != base.sizes[dim] for array in arrays[1:]):
+                raise ValueError(
+                    "All containers must have matching non-obs dimensions."
+                )
+        elif join == "exact" and any(
+            set(array.indexes[dim]) != set(base.indexes[dim]) for array in arrays[1:]
+        ):
             raise ValueError(
                 f"The containers have different '{dim}' labels; pass "
                 "join='inner' to keep the labels they share."
             )
-        else:
-            keep = labels[0]
-        keep_by_dim[dim] = keep
-        arrays = [
-            array if values == keep else array.sel({dim: keep})
-            for array, values in zip(arrays, labels, strict=True)
-        ]
-    other_sizes = {dim: n for dim, n in arrays[0].sizes.items() if dim != "obs"}
-    if any(
-        {dim: n for dim, n in array.sizes.items() if dim != "obs"} != other_sizes
-        for array in arrays[1:]
-    ):
-        raise ValueError("All containers must have matching non-obs dimensions.")
-    return arrays, keep_by_dim
+
+    aligned = list(xr.align(*arrays, join="inner", exclude=["obs"]))
+    keep_by_dim: dict[str, list[Any]] = {}
+    for dim in aligned[0].indexes:
+        if dim == "obs":
+            continue
+        labels = aligned[0].indexes[dim].tolist()
+        if not labels:
+            raise ValueError(f"The containers share no '{dim}' label.")
+        keep_by_dim[dim] = labels
+    return aligned, keep_by_dim
 
 
 class DataContainer:
