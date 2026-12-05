@@ -164,7 +164,7 @@ def _align_non_obs(
 
     for dim in (d for d in base.dims if d != "obs"):
         labelled = [dim in array.indexes for array in arrays]
-        if any(labelled) != all(labelled):
+        if any(labelled) and not all(labelled):
             raise ValueError(f"Some containers have no '{dim}' labels.")
         if not labelled[0]:
             if any(array.sizes[dim] != base.sizes[dim] for array in arrays[1:]):
@@ -179,7 +179,7 @@ def _align_non_obs(
                 "join='inner' to keep the labels they share."
             )
 
-    aligned = list(xr.align(*arrays, join="inner", exclude=["obs"]))
+    aligned = list(xr.align(*arrays, join="inner", exclude=["obs"], copy=False))
     keep_by_dim: dict[str, list[Any]] = {}
     for dim in aligned[0].indexes:
         if dim == "obs":
