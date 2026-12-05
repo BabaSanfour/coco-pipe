@@ -1636,3 +1636,25 @@ def test_trajectory_turn_time_recovers_multidim_angle_and_propagates_nan():
     np.testing.assert_allclose(details["slope_after"][0], b2, atol=1e-9)
     assert np.isnan(taus[1])
     assert np.isnan(details["r2"][1])
+
+
+def test_match_components_hungarian_with_sign_and_rank_shifts():
+    from coco_pipe.dim_reduction import match_components
+
+    rng = np.random.default_rng(123)
+    q_mat, _ = np.linalg.qr(rng.normal(size=(10, 6)))
+    ref = q_mat.T  # (6, 10) orthonormal rows
+    # Permute candidate so ref 0->0 (+), 1->2 (-), 2->1 (+), 3->4 (-)
+    cand = np.stack([ref[0], ref[2], -ref[1], ref[5], -ref[3], ref[4]], axis=0)
+    res = match_components(ref, cand, n_reference=4)
+
+    np.testing.assert_array_equal(res["ref_indices"], [0, 1, 2, 3])
+    np.testing.assert_array_equal(res["matched_indices"], [0, 2, 1, 4])
+    np.testing.assert_array_equal(res["rank_shifts"], [0, 1, -1, 1])
+    np.testing.assert_array_equal(res["signs"], [1.0, -1.0, 1.0, -1.0])
+    np.testing.assert_allclose(res["abs_cosines"], np.ones(4), atol=1e-12)
+
+    with pytest.raises(ValueError, match="non-zero"):
+        match_components(np.zeros((2, 4)), cand[:2, :4])
+    with pytest.raises(ValueError, match="`reference` must contain at least one"):
+        match_components(np.empty((0, 4)), cand[:2, :4])

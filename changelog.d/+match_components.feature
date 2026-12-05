@@ -1,0 +1,1 @@
+Added ``match_components(reference, candidate, *, n_reference=None)`` to ``coco_pipe.dim_reduction`` and ``coco_pipe.dim_reduction.analysis`` for one-to-one linear component alignment by absolute cosine similarity using ``scipy.optimize.linear_sum_assignment``.

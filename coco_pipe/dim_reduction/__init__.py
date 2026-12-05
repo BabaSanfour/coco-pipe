@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING
 
-from .analysis import interpret_features
+from .analysis import interpret_features, match_components
 from .artifacts import (
     EVAL_METRIC_COLUMNS,
     EVAL_RUN_KEY_FIELDS,
@@ -144,6 +144,7 @@ __all__ = [
     "lcmc",
     "load_fit_artifact",
     "load_fit_runs",
+    "match_components",
     "moving_average",
     "occurrence_aligned_positions",
     "paired_condition_stats",

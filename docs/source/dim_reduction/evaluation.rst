@@ -450,3 +450,26 @@ Tidy records flow straight into :func:`coco_pipe.viz.plot_feature_importance`
 
 Combine them: ``correlation`` for ranking, ``perturbation`` or ``gradient``
 for the final published interpretation.
+
+---
+
+8. Component Matching (``match_components``)
+--------------------------------------------
+
+:func:`~coco_pipe.dim_reduction.match_components` (also in
+:mod:`coco_pipe.dim_reduction.analysis`) aligns two sets of linear component
+loadings one-to-one by maximizing the sum of absolute cosine similarities via
+the Hungarian algorithm (:func:`scipy.optimize.linear_sum_assignment`). Because
+linear component signs are arbitrary, matching compares absolute cosines and
+returns sign-alignment factors (``+1.0`` or ``-1.0``) alongside matched indices
+and rank shifts.
+
+.. code-block:: python
+
+   from coco_pipe.dim_reduction import match_components
+
+   matched = match_components(ref_components, cand_components, n_reference=4)
+   matched["matched_indices"]   # candidate index for each reference component
+   matched["abs_cosines"]       # |cos| in [0, 1]
+   matched["signs"]             # +1.0 or -1.0 sign alignment
+   matched["rank_shifts"]       # matched_indices - ref_indices
