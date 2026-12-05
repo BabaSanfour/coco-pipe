@@ -9,7 +9,7 @@ import torch.nn.functional as F
 from skorch import NeuralNetClassifier, NeuralNetRegressor
 from skorch.utils import TeeGenerator
 
-from ._base import precision_context, validate_precision
+from ._base import PrecisionMode, precision_context, validate_precision
 
 
 class FocalLoss(torch.nn.Module):
@@ -135,9 +135,9 @@ class _SampleWeightedLoss:
 class _MixedPrecision:
     """Scope CUDA TF32 flags and bfloat16 autocast; losses and optimizer stay fp32."""
 
-    precision: str = "fp32"
+    precision: PrecisionMode = "fp32"
 
-    def __init__(self, *args, precision: str = "fp32", **kwargs):
+    def __init__(self, *args, precision: PrecisionMode = "fp32", **kwargs):
         validated = validate_precision(precision)
         super().__init__(*args, **kwargs)
         self.precision = validated

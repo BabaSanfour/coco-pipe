@@ -87,20 +87,7 @@ def validate_precision(precision: Any) -> PrecisionMode:
 
 @contextmanager
 def precision_context(device: str, precision: str = "fp32"):
-    """Scope CUDA numeric precision (TF32 flags and bfloat16 autocast).
-
-    Applies only on CUDA; on CPU and MPS, validates ``precision`` and yields
-    without mutating global CUDA flags. On CUDA:
-
-    - ``"fp32"`` disables ``cuda.matmul.allow_tf32`` and ``cudnn.allow_tf32``
-      inside the context for strict float32, restoring the prior flags on exit.
-    - ``"tf32"`` enables ``cuda.matmul.allow_tf32`` and ``cudnn.allow_tf32``
-      inside the context without autocast, restoring the prior flags on exit.
-    - ``"bf16"`` enables ``torch.autocast("cuda", dtype=torch.bfloat16)`` and
-      TF32 for residual float32 ops inside the context, restoring the prior
-      flags on exit. Pre-Ampere CUDA GPUs emulate bfloat16 slowly rather than
-      raising an error.
-    """
+    """Scope CUDA TF32 flags and bfloat16 autocast without leaking global state."""
     mode = validate_precision(precision)
     if not str(device).startswith("cuda"):
         yield
@@ -110,9 +97,9 @@ def precision_context(device: str, precision: str = "fp32"):
 
     prev_matmul_tf32 = torch.backends.cuda.matmul.allow_tf32
     prev_cudnn_tf32 = torch.backends.cudnn.allow_tf32
-    allow_tf32 = mode in ("tf32", "bf16")
-    torch.backends.cuda.matmul.allow_tf32 = allow_tf32
-    torch.backends.cudnn.allow_tf32 = allow_tf32
+    torch.backends.cuda.matmul.allow_tf32 = mode in ("tf32", "bf16")
+    if mode in ("tf32", "bf16"):
+        torch.backends.cudnn.allow_tf32 = True
     autocast = (
         torch.autocast("cuda", dtype=torch.bfloat16)
         if mode == "bf16"
@@ -332,13 +319,7 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
             probe_epochs : int, default 0
             probe_lr : float or None, default None
             precision : {"fp32", "tf32", "bf16"}, default "fp32"
-                Numeric precision on CUDA: ``"fp32"`` enforces strict float32
-                (disabling TF32 inside the context); ``"tf32"`` enables TF32
-                matmuls and cuDNN ops; ``"bf16"`` runs forward passes under
-                bfloat16 autocast (with TF32 for residual float32 ops) while
-                keeping losses and the optimizer in fp32. Applies only on CUDA
-                (CPU and MPS are unaffected); pre-Ampere CUDA GPUs emulate
-                bfloat16 slowly rather than raising an error.
+                CUDA numeric precision (CPU and MPS are unaffected).
             sample_weight : array of shape (n_samples,) or None
                 Weights of each sample's loss, rescaled to average 1; not
                 with ``class_weight``.

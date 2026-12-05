@@ -765,13 +765,9 @@ class TrainerConfig(BaseModel):
     precision: PrecisionMode = Field(
         "fp32",
         description=(
-            "Numeric precision on CUDA ('fp32', 'tf32', or 'bf16'). 'fp32' "
-            "disables TF32 within the context for strict float32; 'tf32' "
-            "enables CUDA TF32 matmuls and cuDNN ops; 'bf16' runs forward "
-            "passes under bfloat16 autocast (with TF32 for residual float32 "
-            "ops) while keeping losses and the optimizer in fp32. Applies "
-            "only on CUDA (CPU and MPS are unaffected). Pre-Ampere CUDA GPUs "
-            "emulate bf16 slowly rather than raising an error."
+            "CUDA numeric precision ('fp32', 'tf32', or 'bf16'); applies only "
+            "on CUDA (CPU and MPS are unaffected), and pre-Ampere GPUs emulate "
+            "bf16 slowly."
         ),
     )
 

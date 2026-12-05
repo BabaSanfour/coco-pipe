@@ -219,6 +219,11 @@ def test_cpu_precision_modes_match_fp32():
     assert torch.backends.cuda.matmul.allow_tf32 is prev_matmul_tf32
     assert torch.backends.cudnn.allow_tf32 is prev_cudnn_tf32
 
+    from sklearn.base import clone
+
+    assert clf.get_params()["trainer"]["precision"] == "bf16"
+    assert clone(clf).trainer["precision"] == "bf16"
+
 
 def test_invalid_precision_raises_value_error(offline):
     from coco_pipe.decoding.configs import TrainerConfig
