@@ -1911,6 +1911,11 @@ def concat_streaming(
         loaded = loader()
         if loaded.dims != dims or dict(loaded.data.sizes) != spec["sizes"]:
             raise ValueError("Loaded container shape or dims do not match its outline.")
+        if outline.ids is not None and (
+            loaded.ids is None
+            or not np.array_equal(np.asarray(loaded.ids)[rows], outline.ids)
+        ):
+            raise ValueError("Loaded container rows do not match its outline.")
         n_rows = len(rows)
         if n_rows:
             indexers: dict[str, np.ndarray] = {}

@@ -995,3 +995,13 @@ def test_concat_streaming_aligns_channels_and_selected_rows():
             dtype=np.float32,
         ),
     )
+
+    reversed_first = first.isel(obs=[2, 1, 0])
+    with pytest.raises(
+        ValueError, match="Loaded container rows do not match its outline"
+    ):
+        concat_streaming(
+            [kept_first, kept_second],
+            [lambda: reversed_first, lambda: second],
+            join="inner",
+        )
