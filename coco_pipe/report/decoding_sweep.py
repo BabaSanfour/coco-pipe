@@ -24,6 +24,7 @@ import pandas as pd
 from coco_pipe.decoding import (
     ExperimentResult,
     Sweep,
+    load_sweep_records,
     stamp_primary_metric,
 )
 from coco_pipe.decoding.stats import benjamini_hochberg, paired_prediction_test
@@ -714,14 +715,31 @@ def make_experiment_results_report(
 # ---------------------------------------------------------------------------
 
 
+SweepLike = Sweep | Mapping[str, Sweep]
+
+
+def _resolve_sweep(
+    sweep: SweepLike | None,
+    source_run: Any = None,
+) -> Sweep | None:
+    """Resolve one row's :class:`Sweep` from a single sweep or ``source_run`` map."""
+    if isinstance(sweep, Sweep):
+        return sweep
+    if isinstance(sweep, Mapping) and pd.notna(source_run):
+        return sweep.get(str(source_run))
+    return None
+
+
 def collect_mode_results(
     mode_frame: pd.DataFrame,
     *,
-    sweep: Sweep | None = None,
+    sweep: SweepLike | None = None,
     context_columns: Sequence[str] = DEFAULT_MODE_RESULT_CONTEXT_COLUMNS,
 ) -> ResultCollection | None:
     """Collect the successful results of a sweep result frame, without loading them."""
     if sweep is None or "fit" not in mode_frame.columns:
+        return None
+    if isinstance(sweep, Mapping) and "source_run" not in mode_frame.columns:
         return None
     successful = split_by_status(mode_frame)[0]
     successful = successful[successful["fit"].notna()].copy()
@@ -736,32 +754,38 @@ def collect_mode_results(
         return None
     results: dict[tuple[Any, ...], Any] = {}
     contexts: dict[tuple[Any, ...], dict[str, Any]] = {}
-    unique = successful[[*context, "fit"]].drop_duplicates()
+    key_cols = [*context, "fit"]
+    if isinstance(sweep, Mapping):
+        key_cols.append("source_run")
+    unique = successful[key_cols].drop_duplicates()
     for row in unique.to_dict("records"):
+        row_sweep = _resolve_sweep(sweep, row.get("source_run"))
+        if row_sweep is None:
+            continue
         key = tuple(row[column] for column in context)
         fit_id = str(row["fit"])
         if key in results:
             raise ValueError(f"Duplicate result key {key!r} has multiple sources.")
-        results[key] = fit_id
+        results[key] = (row_sweep, fit_id)
         contexts[key] = {
             **{column: row[column] for column in context},
             "_source": fit_id,
         }
+    if not results:
+        return None
     # The frame already holds each unit's summary rows: the saved results are
     # only read when a section draws from one.
     summary = successful.reset_index(drop=True)
     if "model" in summary and "Model" not in summary:
         summary["Model"] = summary["model"]
-    return ResultCollection(
-        tuple(context), results, contexts, summary, loader=sweep.result
-    )
+    return ResultCollection(tuple(context), results, contexts, summary)
 
 
 def best_result_tabs(
     frame: pd.DataFrame,
     primary_metric: str,
     *,
-    sweep: Sweep | None = None,
+    sweep: SweepLike | None = None,
     group_columns: Sequence[str] = DEFAULT_BEST_RESULT_GROUP_COLUMNS,
     context_columns: Sequence[str] = DEFAULT_MODE_RESULT_CONTEXT_COLUMNS,
     feature_metadata: pd.DataFrame | None = None,
@@ -795,7 +819,7 @@ def best_result_tabs(
 def hp_tuning_section(
     frame: pd.DataFrame,
     *,
-    sweep: Sweep | None = None,
+    sweep: SweepLike | None = None,
     primary_metric: str = "primary_metric",
     feature_metadata: pd.DataFrame | None = None,
     title: str = "Hyperparameter Tuning",
@@ -1124,7 +1148,7 @@ def feature_selection_section(
     frame: pd.DataFrame,
     *,
     feature_metadata: pd.DataFrame | None,
-    sweep: Sweep | None = None,
+    sweep: SweepLike | None = None,
     baseline_label: str = "baseline",
     selection_title: str = "Feature-Selection Diagnostics",
 ) -> Section | None:
@@ -1211,7 +1235,7 @@ def flat_section(
     kind: str,
     title_prefix: str,
     group_by: tuple[str, ...],
-    sweep: Sweep | None = None,
+    sweep: SweepLike | None = None,
     **axis_kwargs: Any,
 ) -> Any:
     """Build comparison and diagnostics tabs for flat decoding units."""
@@ -1250,7 +1274,7 @@ def sensor_section(
     *,
     scope_label: str,
     montage: str = "colin27_1020",
-    sweep: Sweep | None = None,
+    sweep: SweepLike | None = None,
     **kwargs: Any,
 ) -> Any:
     """Build sensor-level comparison views and optional topomap."""
@@ -1322,7 +1346,7 @@ def grouped_section(
     kind: str,
     title_prefix: str,
     group_by: tuple[str, ...],
-    sweep: Sweep | None = None,
+    sweep: SweepLike | None = None,
     **axis_kwargs: Any,
 ) -> Any:
     """Build a grouped taxonomy comparison over an existing sweep frame."""
@@ -1351,7 +1375,7 @@ def descriptor_section(
     kind: str,
     title_prefix: str,
     group_by: tuple[str, ...],
-    sweep: Sweep | None = None,
+    sweep: SweepLike | None = None,
     descriptor_family: Mapping[str, str] | None = None,
     include_sensor: bool = False,
     **axis_kwargs: Any,
@@ -1488,15 +1512,7 @@ def add_paired_prediction_tests(
     frame = delta_frame.copy()
 
     def _model_predictions(fit: Any, model: Any, source_run: Any) -> pd.DataFrame:
-        sweep = (
-            sweeps
-            if isinstance(sweeps, Sweep)
-            else (
-                sweeps.get(str(source_run))
-                if isinstance(sweeps, Mapping) and pd.notna(source_run)
-                else None
-            )
-        )
+        sweep = _resolve_sweep(sweeps, source_run)
         if sweep is None or not isinstance(fit, str) or not fit:
             raise ValueError("Missing sweep or fit id for paired prediction test.")
         table = sweep.predictions(pd.DataFrame([{"fit": fit, "status": "success"}]))
@@ -1664,7 +1680,7 @@ def build_foundation_comparison_sections(
     report: Report,
     frame: pd.DataFrame,
     *,
-    sweep: Sweep | None = None,
+    sweep: SweepLike | None = None,
     group_by: tuple[str, ...] = ("condition", "target"),
     per_result_sections: str | Sequence[str] = "compact",
 ) -> None:
@@ -1673,8 +1689,12 @@ def build_foundation_comparison_sections(
     A `body` hook for :func:`make_decoding_sweep_report`: loads successful result
     artifacts, renders linear-probe bars, a training-mode heatmap, a metric
     matrix and a spread plot, then the coco-pipe per-result diagnostics tabs.
+    *sweep* may be a single :class:`Sweep` or a ``source_run``-keyed mapping of
+    sweeps.
     """
     required = {"status", "fit", "model_key", "train_mode", "target"}
+    if isinstance(sweep, Mapping):
+        required = required | {"source_run"}
     if sweep is None or not required.issubset(frame.columns):
         gap = Section("Performance Figures")
         gap.add_markdown(
@@ -1694,17 +1714,22 @@ def build_foundation_comparison_sections(
         success["model_key"].astype(str) + " · " + success["train_mode"].astype(str)
     )
     context_columns.append("unit")
-    unique = success[[*context_columns, "fit"]].drop_duplicates()
-    collection = collect_results(
-        [
+    key_cols = [*context_columns, "fit"]
+    if isinstance(sweep, Mapping):
+        key_cols.append("source_run")
+    unique = success[key_cols].drop_duplicates()
+    items = []
+    for row in unique.to_dict("records"):
+        row_sweep = _resolve_sweep(sweep, row.get("source_run"))
+        if row_sweep is None:
+            continue
+        items.append(
             (
                 {column: row[column] for column in context_columns},
-                (sweep, str(row["fit"])),
+                (row_sweep, str(row["fit"])),
             )
-            for row in unique.to_dict("records")
-        ],
-        by=context_columns,
-    )
+        )
+    collection = collect_results(items, by=context_columns)
 
     comparison_specs = [
         (
@@ -1871,7 +1896,7 @@ def build_classical_mode_elements(
     scope_label: str,
     feature_metadata: pd.DataFrame | None,
     *,
-    sweep: Sweep | None = None,
+    sweep: SweepLike | None = None,
     section_builders: Mapping[str, Callable[..., Any]] | None = None,
 ) -> list[Any]:
     """Build the per-mode result table plus its taxonomy comparison element."""
@@ -1952,7 +1977,7 @@ def build_classical_taxonomy_sections(
     report: Report,
     frame: pd.DataFrame,
     *,
-    sweep: Sweep | None = None,
+    sweep: SweepLike | None = None,
     feature_metadata: pd.DataFrame | None = None,
     section_builders: Mapping[str, Callable[..., Any]] | None = None,
     mode_titles: Mapping[str, str] | None = None,
@@ -2028,40 +2053,40 @@ def build_classical_taxonomy_sections(
 def collect_comparison_runs(
     sources: Iterable[Mapping[str, Any]],
 ) -> pd.DataFrame:
-    """Read, filter and tag per-run result CSVs into one comparison frame.
+    """Read, filter and tag per-run sweep inventories into one comparison frame.
 
     Each entry in *sources* is a spec describing one family of runs to pull:
 
-    ``paths``
-        Iterable of CSV paths (the caller owns the globbing policy).
+    ``roots``
+        Iterable of sweep output folders (the caller owns the globbing policy).
     ``filters``
-        Mapping of ``column -> value`` equality filters applied to each CSV.
-        The filter columns are also required: a CSV missing any of them is
+        Mapping of ``column -> value`` equality filters applied to each sweep.
+        The filter columns are also required: a sweep missing any of them is
         skipped rather than raising.
     ``family``
         The ``comparison_family`` tag: either a string, or a callable
-        ``(frame, path) -> str`` evaluated per surviving CSV.
+        ``(frame, root) -> str`` evaluated per surviving sweep.
     ``space`` / ``source``
         Optional overrides for the ``comparison_space`` / ``source_run`` tags;
-        callables of ``path``. Default to ``path.parent.name`` and
-        ``str(path.parent)``.
+        callables of ``root``. Default to ``root.name`` and ``str(root)``.
 
     The read/filter/tag/concat boilerplate lives here; callers keep only their
-    study-specific glob patterns, row filters and family policy. Empty or
-    malformed CSVs are skipped. Returns an empty frame when nothing survives.
+    study-specific glob patterns, row filters and family policy. Missing or
+    empty sweep inventories are skipped. Returns an empty frame when nothing
+    survives.
     """
     frames: list[pd.DataFrame] = []
     for source in sources:
         filters = dict(source.get("filters", {}))
         required = set(filters)
         family = source["family"]
-        space = source.get("space", lambda path: Path(path).parent.name)
-        run = source.get("source", lambda path: str(Path(path).parent))
-        for raw_path in source.get("paths", ()):
-            path = Path(raw_path)
+        space = source.get("space", lambda root: Path(root).name)
+        run = source.get("source", lambda root: str(Path(root)))
+        for raw_root in source.get("roots", ()):
+            root = Path(raw_root)
             try:
-                frame = pd.read_csv(path)
-            except pd.errors.EmptyDataError:
+                frame = pd.DataFrame(load_sweep_records(root))
+            except RuntimeError:
                 continue
             if not required.issubset(frame.columns):
                 continue
@@ -2071,10 +2096,10 @@ def collect_comparison_runs(
             if frame.empty:
                 continue
             frame["comparison_family"] = (
-                family(frame, path) if callable(family) else family
+                family(frame, root) if callable(family) else family
             )
-            frame["comparison_space"] = space(path) if callable(space) else space
-            frame["source_run"] = run(path) if callable(run) else run
+            frame["comparison_space"] = space(root) if callable(space) else space
+            frame["source_run"] = run(root) if callable(run) else run
             frames.append(frame)
     if not frames:
         return pd.DataFrame()
@@ -2349,7 +2374,7 @@ _CLASSICAL_LEADERBOARDS = (
 def make_decoding_report(
     records: Iterable[Mapping[str, Any]],
     *,
-    sweep: Sweep | None = None,
+    sweep: SweepLike | None = None,
     title: str = "Classical Decoding",
     dataset_name: str = "dataset",
     strategy_note: str | None = None,

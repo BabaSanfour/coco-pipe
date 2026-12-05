@@ -12,9 +12,9 @@ layers live here and are deliberately free of any report/visualization imports
   :func:`coco_pipe.utils.run_task_batch`), merges per-fit bundles once (under a
   file lock) into run-level Parquet tables (``predictions.parquet``,
   ``folds.parquet``, ``importances.parquet``, ``stats.parquet``, and optional
-  ``nulls.parquet``), and persists one flat result table plus a resumable
-  ``runs/`` inventory (``sweep_runs.json`` + ``run_summary.json`` +
-  ``leaderboard.json``) and a run-status marker.
+  ``nulls.parquet``), and persists ``config_used.yaml``, a resumable ``runs/``
+  inventory (``sweep_runs.json`` + ``run_summary.json``), and a run-status
+  marker.
 """
 
 from __future__ import annotations
@@ -43,14 +43,11 @@ from coco_pipe.utils import resolve_n_jobs, run_task_batch, stable_hash
 
 from ._constants import (
     CONFIG_SNAPSHOT_FILENAME,
-    FAILURES_FILENAME,
     FOLDS_FILENAME,
     IMPORTANCES_FILENAME,
-    LEADERBOARD_FILENAME,
     NULLS_FILENAME,
     PARTS_DIRNAME,
     PREDICTIONS_FILENAME,
-    RESULTS_FILENAME,
     RUN_SUMMARY_FILENAME,
     RUNS_DIRNAME,
     STATS_FILENAME,
@@ -95,7 +92,6 @@ __all__ = [
     "Sweep",
     "allocate_inner_jobs",
     "allocate_outer_inner",
-    "build_leaderboard",
     "execute_decoding_sweep",
     "execute_decoding_sweep_streaming",
     "load_sweep_records",
@@ -257,13 +253,18 @@ def _write_parquet(df: pd.DataFrame, path: Path) -> None:
         _sanitize_parquet_frame(df).to_parquet(tmp, index=False)
 
 
-def _read_fit_meta(output_root: Path) -> dict[str, Any]:
-    """Read per-fit metadata stored in ``runs/run_summary.json``."""
+def _read_run_summary(output_root: Path) -> dict[str, Any]:
+    """Read ``runs/run_summary.json`` if present."""
     path = output_root / RUNS_DIRNAME / RUN_SUMMARY_FILENAME
     if not path.is_file():
         return {}
     loaded = read_json(path)
-    meta = loaded.get("fit_meta") if isinstance(loaded, Mapping) else None
+    return dict(loaded) if isinstance(loaded, Mapping) else {}
+
+
+def _read_fit_meta(output_root: Path) -> dict[str, Any]:
+    """Read per-fit metadata stored in ``runs/run_summary.json``."""
+    meta = _read_run_summary(output_root).get("fit_meta")
     return dict(meta) if isinstance(meta, Mapping) else {}
 
 
@@ -700,28 +701,6 @@ def _records_to_json_safe(records: Sequence[dict[str, Any]]) -> list[dict[str, A
     return json.loads(pd.DataFrame(list(records)).to_json(orient="records"))
 
 
-def build_leaderboard(
-    records: Sequence[dict[str, Any]],
-    group_fields: Sequence[str],
-    *,
-    primary_metric: str = "primary_metric",
-) -> list[dict[str, Any]]:
-    """Best successful record per group, ranked by the primary metric."""
-    frame = pd.DataFrame(list(records))
-    if frame.empty or primary_metric not in frame or "status" not in frame:
-        return []
-    success = frame[frame["status"].astype(str) == "success"].copy()
-    success[primary_metric] = pd.to_numeric(success[primary_metric], errors="coerce")
-    success = success[success[primary_metric].notna()]
-    if success.empty:
-        return []
-    groups = [field for field in group_fields if field in success]
-    ranked = success.sort_values(primary_metric, ascending=False, kind="stable")
-    if groups:
-        ranked = ranked.groupby(groups, dropna=False, sort=False).head(1)
-    return _records_to_json_safe(ranked.to_dict("records"))
-
-
 def write_run_summary(
     output_root: Path,
     records: Sequence[dict[str, Any]],
@@ -731,13 +710,15 @@ def write_run_summary(
     run_metadata: dict[str, Any] | None = None,
     report_path: Path | None = None,
     fit_meta: Mapping[str, Any] | None = None,
+    skipped: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Write ``runs/run_summary.json`` and the top-level status marker.
 
     Status is ``SUCCESS`` when a primary result succeeded and nothing failed,
     ``PARTIAL`` when there is any success, else ``FAILED`` — matching the
     dim-reduction run-status contract. Without ``primary_mask`` every
-    successful unit counts as primary.
+    successful unit counts as primary. Existing ``fit_meta`` and ``skipped``
+    entries are preserved when their parameters are omitted (``None``).
     """
     output_root = Path(output_root)
     frame = pd.DataFrame(list(records))
@@ -767,9 +748,26 @@ def write_run_summary(
         "report_path": str(report_path) if report_path is not None else None,
         **(run_metadata or {}),
     }
-    resolved_meta = _read_fit_meta(output_root) if fit_meta is None else dict(fit_meta)
+    prior = (
+        _read_run_summary(output_root) if fit_meta is None or skipped is None else {}
+    )
+    if fit_meta is None:
+        prior_meta = prior.get("fit_meta")
+        resolved_meta = dict(prior_meta) if isinstance(prior_meta, Mapping) else {}
+    else:
+        resolved_meta = dict(fit_meta)
     if resolved_meta:
         payload["fit_meta"] = resolved_meta
+
+    if skipped is None:
+        prior_skipped = prior.get("skipped")
+        resolved_skipped = (
+            list(prior_skipped) if isinstance(prior_skipped, list) else []
+        )
+    else:
+        resolved_skipped = make_serializable(list(skipped))
+    if resolved_skipped:
+        payload["skipped"] = resolved_skipped
 
     write_json(output_root / RUNS_DIRNAME / RUN_SUMMARY_FILENAME, payload, indent=2)
     write_run_status(output_root, status)
@@ -963,9 +961,7 @@ def execute_decoding_sweep(
     *,
     config: dict[str, Any],
     output_root: Path,
-    results_filename: str = RESULTS_FILENAME,
     primary_mask: PrimaryMask | None = None,
-    leaderboard_group_fields: Sequence[str] = (),
     reallocate_inner_jobs: bool = False,
     frame_post: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
     extra_outputs: (
@@ -976,10 +972,10 @@ def execute_decoding_sweep(
     """Run a decoding sweep and persist its tables + resumable ``runs/`` inventory.
 
     Owns the study-agnostic tail shared by classical and foundation decoding:
-    job allocation, per-unit execution, run-table merging, the flat result
-    table, the ``runs/`` inventory, and the run-status marker. Study-specific
-    pre/post steps (p-value correction, capability matrices) inject via
-    *frame_post* / *extra_outputs*.
+    job allocation, per-unit execution, run-table merging, ``config_used.yaml``,
+    the ``runs/`` inventory (``sweep_runs.json`` + ``run_summary.json``), and
+    the run-status marker. Study-specific pre/post steps (p-value correction,
+    capability matrices) inject via *frame_post* / *extra_outputs*.
     """
     output_root = Path(output_root)
     total_jobs = resolve_n_jobs(int(config["n_jobs"]))
@@ -1000,9 +996,7 @@ def execute_decoding_sweep(
         parts_dir=parts_dir,
         prior_by_fit=prior_by_fit,
         finished_fits=finished_fits,
-        results_filename=results_filename,
         primary_mask=primary_mask,
-        leaderboard_group_fields=leaderboard_group_fields,
         frame_post=frame_post,
         extra_outputs=extra_outputs,
         run_metadata=run_metadata,
@@ -1015,9 +1009,7 @@ def execute_decoding_sweep_streaming(
     *,
     config: dict[str, Any],
     output_root: Path,
-    results_filename: str = RESULTS_FILENAME,
     primary_mask: PrimaryMask | None = None,
-    leaderboard_group_fields: Sequence[str] = (),
     reallocate_inner_jobs: bool = False,
     frame_post: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
     extra_outputs: (
@@ -1084,9 +1076,7 @@ def execute_decoding_sweep_streaming(
         parts_dir=parts_dir,
         prior_by_fit=prior_by_fit,
         finished_fits=finished_fits,
-        results_filename=results_filename,
         primary_mask=primary_mask,
-        leaderboard_group_fields=leaderboard_group_fields,
         frame_post=frame_post,
         extra_outputs=extra_outputs,
         run_metadata=run_metadata,
@@ -1144,14 +1134,12 @@ def _finalize_sweep(
     parts_dir: Path,
     prior_by_fit: Mapping[str, list[dict[str, Any]]],
     finished_fits: set[str],
-    results_filename: str,
     primary_mask: PrimaryMask | None,
-    leaderboard_group_fields: Sequence[str],
     frame_post: Callable[[pd.DataFrame], pd.DataFrame] | None,
     extra_outputs: Callable[[pd.DataFrame, list[dict[str, Any]], Path], None] | None,
     run_metadata: dict[str, Any] | None,
 ) -> tuple[list[dict[str, Any]], pd.DataFrame]:
-    """Merge run tables once and persist the flat result table + ``runs/`` inventory."""
+    """Merge run tables once and persist ``config_used.yaml`` + ``runs/`` inventory."""
     output_root = Path(output_root)
     runs_dir = output_root / RUNS_DIRNAME
     visited = {str(r["fit"]) for r in raw_records if r.get("fit") is not None}
@@ -1193,6 +1181,7 @@ def _finalize_sweep(
                 for rec in recs
             ),
         ]
+        skipped = list(failures)
         failures.extend(
             record for record in all_records if record.get("status") == "failed"
         )
@@ -1206,18 +1195,11 @@ def _finalize_sweep(
             _records_to_json_safe(frame.to_dict("records")) if not frame.empty else []
         )
 
-        frame.to_csv(output_root / results_filename, index=False)
-        pd.DataFrame(failures).to_csv(output_root / FAILURES_FILENAME, index=False)
         (output_root / CONFIG_SNAPSHOT_FILENAME).write_text(
             yaml.safe_dump(redact_sensitive(config), sort_keys=False),
             encoding="utf-8",
         )
         write_json(runs_dir / SWEEP_RUNS_FILENAME, records, indent=2)
-        write_json(
-            runs_dir / LEADERBOARD_FILENAME,
-            build_leaderboard(records, leaderboard_group_fields),
-            indent=2,
-        )
         if extra_outputs is not None:
             extra_outputs(frame, records, output_root)
 
@@ -1228,6 +1210,7 @@ def _finalize_sweep(
             primary_mask=primary_mask,
             run_metadata=run_metadata,
             fit_meta=fit_meta,
+            skipped=skipped,
         )
         # Delete per-fit bundles only after run_summary.json persists fit_meta.
         _cleanup_fit_parts(parts_dir, part_paths)

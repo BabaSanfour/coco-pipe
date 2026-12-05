@@ -25,7 +25,7 @@ from coco_pipe.decoding import (
     run_decoding_unit,
 )
 from coco_pipe.decoding.pipeline import allocate_inner_jobs, allocate_outer_inner
-from coco_pipe.io import write_json
+from coco_pipe.io import read_json, write_json
 from coco_pipe.report.decoding import make_decoding_result_report
 from coco_pipe.utils import run_task_batch
 
@@ -112,13 +112,20 @@ def test_save_mode_contract(tmp_path):
 
     full_root = tmp_path / "full_sweep"
     full_unit = _unit(full_root / "fit_a", save="full")
+    skipped_row = {"scope": "cond", "status": "skipped", "reason": "too few samples"}
     full_records, _ = execute_decoding_sweep(
-        [full_unit], [], config={"n_jobs": 1}, output_root=full_root
+        [full_unit], [skipped_row], config={"n_jobs": 1}, output_root=full_root
     )
     assert sorted(p.name for p in full_unit.output_dir.iterdir()) == ["result.joblib"]
     assert not (full_root / "runs" / "fit_meta.json").exists()
-    for name in ("leaderboard.json", "run_summary.json", "sweep_runs.json"):
+    assert not (full_root / "sweep_results.csv").exists()
+    assert not (full_root / "failures.csv").exists()
+    assert not (full_root / "runs" / "leaderboard.json").exists()
+    for name in ("run_summary.json", "sweep_runs.json"):
         assert (full_root / "runs" / name).is_file()
+    assert read_json(full_root / "runs" / "run_summary.json")["skipped"] == [
+        skipped_row
+    ]
     resumed_full, _ = execute_decoding_sweep(
         [full_unit], [], config={"n_jobs": 1}, output_root=full_root
     )

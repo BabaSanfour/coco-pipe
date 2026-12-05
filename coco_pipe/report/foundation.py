@@ -152,7 +152,7 @@ def make_foundation_embedding_report(
 def make_foundation_decoding_report(
     records: Iterable[Mapping[str, Any]],
     *,
-    sweep: Sweep | None = None,
+    sweep: Sweep | Mapping[str, Sweep] | None = None,
     capability_records: Iterable[Mapping[str, Any]] = (),
     title: str = "Foundation Model Decoding",
     dataset_name: str = "dataset",
@@ -171,9 +171,11 @@ def make_foundation_decoding_report(
     overview, a preflight capability matrix, per-train-mode leaderboards, the
     model/train-mode comparison figures + per-result diagnostics, and a failures
     section. ``records`` are the per-model foundation decoding rows;
-    ``capability_records`` are the preflight model/train-mode decisions. Pass a
-    pre-built *frame* (from :func:`prepare_sweep_frame`) to avoid re-preparing it
-    when the caller already has one.
+    ``capability_records`` are the preflight model/train-mode decisions.
+    *sweep* may be a single :class:`~coco_pipe.decoding.Sweep` or a
+    ``source_run``-keyed mapping of sweeps. Pass a pre-built *frame* (from
+    :func:`prepare_sweep_frame`) to avoid re-preparing it when the caller
+    already has one.
     """
     capability_section = build_capability_matrix_section(capability_records)
     comparison_body = partial(
