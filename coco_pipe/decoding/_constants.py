@@ -51,7 +51,6 @@ NULLS_FILENAME = "nulls.parquet"
 PARTS_DIRNAME = ".parts"
 RUNS_DIRNAME = "runs"
 SWEEP_RUNS_FILENAME = "sweep_runs.json"
-FIT_META_FILENAME = "fit_meta.json"
 RUN_SUMMARY_FILENAME = "run_summary.json"
 LEADERBOARD_FILENAME = "leaderboard.json"
 

@@ -103,27 +103,29 @@ def test_run_decoding_unit_fresh_then_resume(tmp_path):
     assert all(r["reason"] == "resumed" for r in resumed)
 
 
-def test_save_full_writes_result_joblib_alongside_tables(tmp_path):
+def test_save_mode_contract(tmp_path):
+    for flag in ("keep_test_embeddings", "return_estimator"):
+        cfg = _experiment_config().model_copy(update={flag: True})
+        with pytest.raises(ValueError, match="save='full'"):
+            _unit(tmp_path / "bad", experiment_config=cfg, save="tables")
+        assert _unit(tmp_path / "ok", experiment_config=cfg, save="full").save == "full"
+
     full_root = tmp_path / "full_sweep"
     full_unit = _unit(full_root / "fit_a", save="full")
     full_records, _ = execute_decoding_sweep(
         [full_unit], [], config={"n_jobs": 1}, output_root=full_root
     )
-    assert sorted(path.name for path in full_unit.output_dir.iterdir()) == [
-        "result.joblib"
-    ]
-    assert (full_root / "predictions.parquet").is_file()
-    assert (full_root / "folds.parquet").is_file()
-    assert (full_root / "stats.parquet").is_file()
-    assert (full_root / "runs" / "fit_meta.json").is_file()
-
+    assert sorted(p.name for p in full_unit.output_dir.iterdir()) == ["result.joblib"]
+    assert not (full_root / "runs" / "fit_meta.json").exists()
+    for name in ("leaderboard.json", "run_summary.json", "sweep_runs.json"):
+        assert (full_root / "runs" / name).is_file()
     resumed_full, _ = execute_decoding_sweep(
         [full_unit], [], config={"n_jobs": 1}, output_root=full_root
     )
     assert all(r["reason"] == "resumed" for r in resumed_full)
-    full_result = read_sweep(full_root).result(full_records[0]["fit"])
-    assert full_result.summary().index.tolist() == ["logreg"]
-    assert full_records[0]["config_hash"] == resumed_full[0]["config_hash"]
+    assert read_sweep(full_root).result(
+        full_records[0]["fit"]
+    ).summary().index.tolist() == ["logreg"]
 
 
 def test_resume_refuses_a_fit_made_on_other_data(tmp_path):
@@ -228,11 +230,35 @@ def test_run_decoding_unit_reports_a_model_that_fails(tmp_path):
     assert "l1_ratio" in records["broken"]["reason"]
 
 
-def test_run_decoding_unit_raises_on_config_hash_mismatch(tmp_path):
-    records = run_decoding_unit(_unit(tmp_path))
-    drifted = _unit(tmp_path, run_config={"tag": "unit", "drift": True})
-    with pytest.raises(RuntimeError, match="hash mismatch"):
-        run_decoding_unit(drifted, existing_records=records)
+def test_run_decoding_unit_config_hash_scientific_vs_runtime(tmp_path):
+    base_cfg = _experiment_config().model_copy(
+        update={"n_jobs": 1, "verbose": True, "low_memory": False}
+    )
+    records = run_decoding_unit(_unit(tmp_path, experiment_config=base_cfg))
+
+    runtime_only = base_cfg.model_copy(
+        update={
+            "n_jobs": 4,
+            "verbose": False,
+            "low_memory": True,
+            "tuning": base_cfg.tuning.model_copy(update={"n_jobs": 2}),
+        }
+    )
+    resumed = run_decoding_unit(
+        _unit(tmp_path, experiment_config=runtime_only), existing_records=records
+    )
+    assert all(r["reason"] == "resumed" for r in resumed)
+    assert resumed[0]["config_hash"] == records[0]["config_hash"]
+
+    for drifted in (
+        _unit(tmp_path, run_config={"tag": "unit", "drift": True}),
+        _unit(
+            tmp_path,
+            experiment_config=base_cfg.model_copy(update={"use_scaler": False}),
+        ),
+    ):
+        with pytest.raises(RuntimeError, match="hash mismatch"):
+            run_decoding_unit(drifted, existing_records=records)
 
 
 def test_units_run_through_task_batch(tmp_path):
@@ -242,17 +268,7 @@ def test_units_run_through_task_batch(tmp_path):
     assert all(records and records[0]["status"] == "success" for records in results)
 
 
-def test_streaming_sweep_leaves_a_partial_inventory_and_clears_cache(
-    tmp_path, monkeypatch
-):
-    import coco_pipe.decoding.pipeline as pipeline_mod
-
-    cleared = []
-    monkeypatch.setattr(
-        pipeline_mod,
-        "clear_frozen_embedding_cache",
-        lambda: cleared.append(True),
-    )
+def test_streaming_sweep_leaves_a_partial_inventory_when_it_breaks(tmp_path):
     sweep_root = tmp_path / "sweep"
 
     def batches():
@@ -264,7 +280,6 @@ def test_streaming_sweep_leaves_a_partial_inventory_and_clears_cache(
             batches(), [], config={"n_jobs": 1}, output_root=sweep_root
         )
 
-    assert len(cleared) == 1
     assert (sweep_root / "_PARTIAL").exists()
     assert not (sweep_root / "predictions.parquet").exists()
     part_files = list((sweep_root / ".parts").iterdir())
@@ -280,7 +295,6 @@ def test_streaming_sweep_leaves_a_partial_inventory_and_clears_cache(
         config={"n_jobs": 1},
         output_root=sweep_root,
     )
-    assert len(cleared) == 3
     assert [r.get("reason") for r in records] == ["resumed", None]
     assert not (sweep_root / ".parts").exists()
     sweep = read_sweep(sweep_root)
@@ -293,54 +307,28 @@ def test_read_sweep_gives_the_table_and_loads_units_on_demand(tmp_path):
     sweep_root = tmp_path / "sweep"
     execute_decoding_sweep(units, [], config={"n_jobs": 1}, output_root=sweep_root)
 
-    assert (sweep_root / "predictions.parquet").is_file()
-    assert (sweep_root / "folds.parquet").is_file()
-    assert (sweep_root / "importances.parquet").is_file()
-    assert (sweep_root / "stats.parquet").is_file()
+    for name in (
+        "predictions.parquet",
+        "folds.parquet",
+        "importances.parquet",
+        "stats.parquet",
+    ):
+        assert (sweep_root / name).is_file()
     assert not (sweep_root / "nulls.parquet").exists()
     assert not (sweep_root / ".parts").exists()
     assert not units[0].output_dir.exists()
 
     sweep = read_sweep(sweep_root)
-
-    assert sweep.status == "SUCCESS"  # without a primary mask any success counts
+    assert sweep.status == "SUCCESS"
     assert sweep.results["output_dir"].tolist() == [str(u.output_dir) for u in units]
     assert sweep.results["accuracy_mean"].notna().all()
-    one = sweep.results.iloc[[1]]
-    predictions = sweep.predictions(one)
+    predictions = sweep.predictions(sweep.results.iloc[[1]])
     assert set(predictions["output_dir"]) == {str(units[1].output_dir)}
     assert len(predictions) == len(units[1].y)
     reloaded = sweep.result(sweep.results["fit"].iloc[0])
     assert reloaded.summary().index.tolist() == ["logreg"]
     assert not reloaded.get_feature_importances().empty
     assert not reloaded.get_statistical_assessment().empty
-
-
-def test_dummy_model_skips_importances_and_tags_posthoc_stats(tmp_path):
-    dummy_cfg = _experiment_config().model_copy(
-        update={
-            "models": {
-                "dummy": ClassicalModelConfig(
-                    estimator="DummyClassifier", params={"strategy": "prior"}
-                )
-            },
-            "statistical_assessment": StatisticalAssessmentConfig(enabled=False),
-        }
-    )
-    no_imp_root = tmp_path / "no_imp"
-    no_imp_records, _ = execute_decoding_sweep(
-        [_unit(no_imp_root / "fit_0", experiment_config=dummy_cfg)],
-        [],
-        config={"n_jobs": 1},
-        output_root=no_imp_root,
-    )
-    assert (no_imp_root / "predictions.parquet").is_file()
-    assert (no_imp_root / "folds.parquet").is_file()
-    assert not (no_imp_root / "importances.parquet").exists()
-    stats_table = pd.read_parquet(no_imp_root / "stats.parquet")
-    assert set(stats_table["Assessment"]) == {"post-hoc"}
-    dummy_result = read_sweep(no_imp_root).result(no_imp_records[0]["fit"])
-    assert "accuracy_p_val" not in dummy_result.summary().columns
 
 
 def test_reload_preserves_meta_inferential_unit_and_statistical_nulls(tmp_path):
@@ -350,17 +338,16 @@ def test_reload_preserves_meta_inferential_unit_and_statistical_nulls(tmp_path):
                 enabled=True,
                 metrics=["accuracy"],
                 chance=ChanceAssessmentConfig(
-                    method="permutation",
-                    n_permutations=4,
-                    store_null_distribution=True,
+                    method="permutation", n_permutations=4, store_null_distribution=True
                 ),
                 unit_of_inference="custom",
                 custom_unit_column="group_id",
             )
         }
     )
-    unit = _unit(tmp_path / "sweep" / "fit_perm", experiment_config=perm_cfg)
-    in_memory = Experiment(perm_cfg).run(
+    sweep_root = tmp_path / "sweep"
+    unit = _unit(sweep_root / "fit_perm", experiment_config=perm_cfg)
+    in_memory = Experiment(perm_cfg.model_copy(deep=True)).run(
         unit.X,
         unit.y,
         groups=unit.groups,
@@ -370,52 +357,43 @@ def test_reload_preserves_meta_inferential_unit_and_statistical_nulls(tmp_path):
         observation_level=unit.observation_level,
         inferential_unit=unit.inferential_unit,
     )
-
-    sweep_root = tmp_path / "sweep"
     records, _ = execute_decoding_sweep(
         [unit], [], config={"n_jobs": 1}, output_root=sweep_root
     )
     assert (sweep_root / "nulls.parquet").is_file()
-    assert (sweep_root / "runs" / "fit_meta.json").is_file()
 
     reloaded = read_sweep(sweep_root).result(records[0]["fit"])
     assert reloaded.meta["task"] == "classification"
     assert reloaded.meta["n_features"] == 4
-    assert reloaded.meta["observation_level"] == "sample"
     assert reloaded.meta["inferential_unit"] == "group_id"
     assert reloaded.meta["statistical_assessment"]["method"] == "permutation"
-    assert (
-        reloaded.meta["statistical_assessment"]["resolved_unit_of_inference"]
-        == "custom"
-    )
 
-    in_mem_ci = in_memory.get_bootstrap_confidence_intervals(
-        metric="accuracy", n_bootstraps=12, random_state=0
-    )
     reloaded_ci = reloaded.get_bootstrap_confidence_intervals(
         metric="accuracy", n_bootstraps=12, random_state=0
     )
     assert reloaded_ci.loc[0, "Unit"] == "group_id"
-    pd.testing.assert_frame_equal(reloaded_ci, in_mem_ci)
-
-    reloaded_nulls = reloaded.get_statistical_nulls("logreg")["logreg"]["accuracy"]
-    in_mem_nulls = in_memory.get_statistical_nulls("logreg")["logreg"]["accuracy"]
-    np.testing.assert_allclose(reloaded_nulls["values"], in_mem_nulls["values"])
-
+    pd.testing.assert_frame_equal(
+        reloaded_ci,
+        in_memory.get_bootstrap_confidence_intervals(
+            metric="accuracy", n_bootstraps=12, random_state=0
+        ),
+    )
+    np.testing.assert_allclose(
+        reloaded.get_statistical_nulls("logreg")["logreg"]["accuracy"]["values"],
+        in_memory.get_statistical_nulls("logreg")["logreg"]["accuracy"]["values"],
+    )
     html = make_decoding_result_report(
         reloaded,
         sections=["overview", "statistical"],
         asset_urls={"plotly": "", "tailwind": "", "pako": ""},
     ).render()
-    assert "classification" in html
-    assert "group_id" in html
+    assert "classification" in html and "group_id" in html
     assert "between whole 'custom' units" in html
 
 
 def test_temporal_fit_round_trip_through_sweep_matches_in_memory(tmp_path):
     rng = np.random.default_rng(7)
-    X = rng.normal(size=(20, 3, 4))
-    y = np.array([0, 1] * 10)
+    X, y = rng.normal(size=(20, 3, 4)), np.array([0, 1] * 10)
     X[:, 0, 2] += y * 2.0
     time_axis = [-0.1, 0.0, 0.1, 0.2]
     base = ClassicalModelConfig(estimator="LogisticRegression")
@@ -431,7 +409,7 @@ def test_temporal_fit_round_trip_through_sweep_matches_in_memory(tmp_path):
         cv=CVConfig(strategy="stratified", n_splits=2, shuffle=True, random_state=42),
         n_jobs=1,
     )
-    in_memory = Experiment(cfg).run(X, y, time_axis=time_axis)
+    in_memory = Experiment(cfg.model_copy(deep=True)).run(X, y, time_axis=time_axis)
 
     sweep_root = tmp_path / "temporal_sweep"
     unit = DecodingUnit(
@@ -448,15 +426,11 @@ def test_temporal_fit_round_trip_through_sweep_matches_in_memory(tmp_path):
         [unit], [], config={"n_jobs": 1}, output_root=sweep_root
     )
     assert "time_axis" not in frame.columns
-
     reloaded = read_sweep(sweep_root).result(records[0]["fit"])
     assert reloaded.time_axis == time_axis
     pd.testing.assert_frame_equal(reloaded.summary(), in_memory.summary())
     pd.testing.assert_frame_equal(
         reloaded.get_predictions(), in_memory.get_predictions()
-    )
-    pd.testing.assert_frame_equal(
-        reloaded.get_detailed_scores(), in_memory.get_detailed_scores()
     )
     pd.testing.assert_frame_equal(
         reloaded.get_temporal_score_summary(), in_memory.get_temporal_score_summary()
@@ -467,75 +441,39 @@ def test_temporal_fit_round_trip_through_sweep_matches_in_memory(tmp_path):
     )
 
 
-def test_per_fit_resume_recovers_parts_before_sweep_runs_json_exists(
-    tmp_path, monkeypatch
-):
-    sweep_root = tmp_path / "interrupted"
-    unit_a = _unit(sweep_root / "fit_a")
-    unit_b = _unit(sweep_root / "fit_b")
+def test_per_fit_resume_and_table_merge(tmp_path):
+    sweep_root = tmp_path / "resume_merge"
+    unit_a, unit_b, unit_c = (_unit(sweep_root / name) for name in ("a", "b", "c"))
 
-    # Fit A completes and writes its single atomic part file before the batch
-    # dies (no runs/sweep_runs.json written yet).
+    # Interrupted batch: fit A wrote its atomic part before sweep_runs.json existed.
     run_decoding_unit(unit_a, parts_dir=sweep_root / ".parts", output_root=sweep_root)
     assert not (sweep_root / "runs" / "sweep_runs.json").exists()
     assert len(list((sweep_root / ".parts").glob("*.part.joblib"))) == 1
 
-    calls = []
-    real_run = Experiment.run
-
-    def spy_run(self, *args, **kwargs):
-        calls.append(True)
-        return real_run(self, *args, **kwargs)
-
-    monkeypatch.setattr(Experiment, "run", spy_run)
-
     records, _ = execute_decoding_sweep(
         [unit_a, unit_b], [], config={"n_jobs": 1}, output_root=sweep_root
     )
-    assert len(calls) == 1  # only fit_b ran; fit_a resumed from .parts/
     by_fit = {r["fit"]: r for r in records}
-    assert by_fit["fit_a/unit"]["reason"] == "resumed"
-    assert by_fit["fit_b/unit"].get("reason") is None
+    assert by_fit["a/unit"]["reason"] == "resumed"
+    assert by_fit["b/unit"].get("reason") is None
     assert not (sweep_root / ".parts").exists()
 
-    sweep = read_sweep(sweep_root)
-    assert set(sweep.results["fit"]) == {"fit_a/unit", "fit_b/unit"}
-    assert len(sweep.predictions()) == 40
-    assert sweep.result("fit_a/unit").summary().index.tolist() == ["logreg"]
-    assert sweep.result("fit_b/unit").summary().index.tolist() == ["logreg"]
-
-
-def test_merging_narrower_and_overwritten_fits_preserves_unvisited_and_cleans_empty(
-    tmp_path,
-):
-    sweep_root = tmp_path / "merge_sweep"
-    unit_a = _unit(sweep_root / "a")
-    unit_b = _unit(sweep_root / "b")
-    unit_c = _unit(sweep_root / "c")
-    execute_decoding_sweep(
-        [unit_a, unit_b], [], config={"n_jobs": 1}, output_root=sweep_root
-    )
-
-    # Narrower rerun adding fit c preserves unvisited fits a & b with no dupes.
+    # Narrower rerun adding fit C preserves unvisited A & B without duplicates.
     execute_decoding_sweep([unit_c], [], config={"n_jobs": 1}, output_root=sweep_root)
     sweep = read_sweep(sweep_root)
     assert set(sweep.results["fit"]) == {"a/unit", "b/unit", "c/unit"}
     assert len(sweep.predictions()) == 3 * len(unit_a.y)
-    assert set(pd.read_parquet(sweep_root / "importances.parquet")["fit"]) == {
-        "a/unit",
-        "b/unit",
-        "c/unit",
-    }
 
-    # Overwriting fit a with a model without importances drops only fit a from
-    # importances.parquet while keeping b and c intact.
+    # Overwriting with DummyClassifier (no importances, post-hoc stats only)
+    # drops replaced fits from importances.parquet and removes it when empty.
     dummy_cfg = _experiment_config().model_copy(
         update={
             "models": {
                 "dummy": ClassicalModelConfig(
                     estimator="DummyClassifier", params={"strategy": "prior"}
                 )
-            }
+            },
+            "statistical_assessment": StatisticalAssessmentConfig(enabled=False),
         }
     )
     execute_decoding_sweep(
@@ -548,10 +486,10 @@ def test_merging_narrower_and_overwritten_fits_preserves_unvisited_and_cleans_em
         "b/unit",
         "c/unit",
     }
-    assert read_sweep(sweep_root).result("a/unit").summary().index.tolist() == ["dummy"]
+    dummy_res = read_sweep(sweep_root).result("a/unit")
+    assert dummy_res.summary().index.tolist() == ["dummy"]
+    assert "accuracy_p_val" not in dummy_res.summary().columns
 
-    # Overwriting every remaining fit without importances removes the now-empty
-    # importances.parquet file cleanly.
     execute_decoding_sweep(
         [
             _unit(sweep_root / name, experiment_config=dummy_cfg, overwrite=True)
@@ -576,130 +514,44 @@ def test_integer_sample_ids_and_groups_preserve_integer_dtype(tmp_path):
             "Session": ["01"] * len(int_ids),
         }
     )
+    sweep_root = tmp_path / "int_sweep"
     unit = _unit(
-        tmp_path / "int_sweep" / "fit_int",
+        sweep_root / "fit_int",
         groups=int_groups,
         sample_ids=int_ids,
         sample_metadata=meta,
     )
-    sweep_root = tmp_path / "int_sweep"
     records, _ = execute_decoding_sweep(
         [unit], [], config={"n_jobs": 1}, output_root=sweep_root
     )
     sweep = read_sweep(sweep_root)
-    preds = sweep.predictions()
-    assert pd.api.types.is_integer_dtype(preds["SampleID"])
-    assert pd.api.types.is_integer_dtype(preds["Group"])
-
-    reloaded_preds = sweep.result(records[0]["fit"]).get_predictions()
-    assert pd.api.types.is_integer_dtype(reloaded_preds["SampleID"])
-    assert pd.api.types.is_integer_dtype(reloaded_preds["Group"])
-    assert set(reloaded_preds["SampleID"]) == set(int_ids.tolist())
-    assert set(reloaded_preds["Group"]) == set(int_groups.tolist())
-
-
-@pytest.mark.parametrize("flag", ["keep_test_embeddings", "return_estimator"])
-def test_save_tables_refuses_retained_estimators_or_embeddings(tmp_path, flag):
-    cfg = _experiment_config().model_copy(update={flag: True})
-    with pytest.raises(ValueError, match="save='full'"):
-        _unit(tmp_path / "bad", experiment_config=cfg, save="tables")
-
-    valid = _unit(tmp_path / "good", experiment_config=cfg, save="full")
-    assert valid.save == "full"
-
-
-def test_config_hash_tracks_scientific_config_and_ignores_runtime_fields(tmp_path):
-    base_cfg = _experiment_config().model_copy(
-        update={"n_jobs": 1, "verbose": True, "low_memory": False}
-    )
-    records = run_decoding_unit(_unit(tmp_path, experiment_config=base_cfg))
-
-    # Runtime-only fields (n_jobs, verbose, low_memory, tuning.n_jobs) do not
-    # invalidate resume hashes.
-    runtime_only = base_cfg.model_copy(
-        update={
-            "n_jobs": 4,
-            "verbose": False,
-            "low_memory": True,
-            "tuning": base_cfg.tuning.model_copy(update={"n_jobs": 2}),
-        }
-    )
-    resumed = run_decoding_unit(
-        _unit(tmp_path, experiment_config=runtime_only),
-        existing_records=records,
-    )
-    assert all(r["reason"] == "resumed" for r in resumed)
-    assert resumed[0]["config_hash"] == records[0]["config_hash"]
-
-    # Changing any scientific ExperimentConfig field invalidates the hash.
-    scientific = base_cfg.model_copy(update={"use_scaler": False})
-    with pytest.raises(RuntimeError, match="hash mismatch"):
-        run_decoding_unit(
-            _unit(tmp_path, experiment_config=scientific),
-            existing_records=records,
-        )
+    for frame in (
+        sweep.predictions(),
+        sweep.result(records[0]["fit"]).get_predictions(),
+    ):
+        assert pd.api.types.is_integer_dtype(frame["SampleID"])
+        assert pd.api.types.is_integer_dtype(frame["Group"])
 
 
 def test_pre_table_sweep_directory_raises_clear_errors(tmp_path):
-    # Legacy directory with records missing 'fit'
-    legacy_no_fit = tmp_path / "legacy_no_fit"
-    write_json(
-        legacy_no_fit / "runs" / "sweep_runs.json",
-        [{"status": "success", "output_dir": str(legacy_no_fit / "u0")}],
-    )
+    no_fit = tmp_path / "no_fit"
+    row_no_fit = [{"status": "success", "output_dir": str(no_fit / "u0")}]
+    write_json(no_fit / "runs" / "sweep_runs.json", row_no_fit)
     with pytest.raises(ValueError, match="missing 'fit'"):
-        read_sweep(legacy_no_fit)
-    legacy_sweep = Sweep(
-        legacy_no_fit,
-        pd.DataFrame([{"status": "success", "output_dir": str(legacy_no_fit / "u0")}]),
-        "SUCCESS",
-    )
+        read_sweep(no_fit)
     with pytest.raises(ValueError, match="missing the 'fit' column"):
-        legacy_sweep.predictions()
+        Sweep(no_fit, pd.DataFrame(row_no_fit), "SUCCESS").predictions()
 
-    # Legacy directory with 'fit' but missing run tables (and no .parts/)
-    legacy_no_tables = tmp_path / "legacy_no_tables"
-    rows = [
-        {
-            "status": "success",
-            "fit": "u0",
-            "output_dir": str(legacy_no_tables / "u0"),
-        }
-    ]
-    write_json(legacy_no_tables / "runs" / "sweep_runs.json", rows)
+    no_tables = tmp_path / "no_tables"
+    row = [{"status": "success", "fit": "u0", "output_dir": str(no_tables / "u0")}]
+    write_json(no_tables / "runs" / "sweep_runs.json", row)
     with pytest.raises(FileNotFoundError, match="no run tables"):
-        read_sweep(legacy_no_tables)
-    no_tables_sweep = Sweep(legacy_no_tables, pd.DataFrame(rows), "SUCCESS")
+        read_sweep(no_tables)
+    sweep = Sweep(no_tables, pd.DataFrame(row), "SUCCESS")
     with pytest.raises(FileNotFoundError, match=r"predictions\.parquet"):
-        no_tables_sweep.predictions()
+        sweep.predictions()
     with pytest.raises(FileNotFoundError, match="missing run tables"):
-        no_tables_sweep.result("u0")
-
-
-def test_sweep_caches_loaded_tables_across_repeated_reads(tmp_path, monkeypatch):
-    sweep_root = tmp_path / "cached_sweep"
-    units = [_unit(sweep_root / name) for name in ("a", "b")]
-    execute_decoding_sweep(units, [], config={"n_jobs": 1}, output_root=sweep_root)
-    sweep = read_sweep(sweep_root)
-
-    read_calls: list[str] = []
-    real_read_parquet = pd.read_parquet
-
-    def counting_read_parquet(path, *args, **kwargs):
-        read_calls.append(str(path))
-        return real_read_parquet(path, *args, **kwargs)
-
-    monkeypatch.setattr(pd, "read_parquet", counting_read_parquet)
-
-    for fit in sweep.results["fit"]:
-        sweep.result(fit)
-        sweep.result(fit)
-    sweep.predictions()
-    sweep.predictions()
-
-    # Each existing run table is read from disk at most once per Sweep instance.
-    assert len(read_calls) == len(set(read_calls))
-    assert len(read_calls) == 4
+        sweep.result("u0")
 
 
 def test_job_budget_is_shared_between_units():

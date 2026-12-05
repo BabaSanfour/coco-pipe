@@ -14,9 +14,11 @@ from coco_pipe.decoding._constants import (
 from coco_pipe.decoding.persistence import write_run_status
 from coco_pipe.decoding.pipeline import (
     Sweep,
+    _cleanup_fit_parts,
     _merge_fit_parts,
     _write_fit_part,
     read_sweep,
+    write_run_summary,
 )
 from coco_pipe.decoding.result import ExperimentResult
 from coco_pipe.io import write_json
@@ -262,14 +264,17 @@ def make_synthetic_sweep(
     parts_dir = root / PARTS_DIRNAME
     for fit_id, result in fit_results.items():
         _write_fit_part(parts_dir, fit_id, result)
-    _merge_fit_parts(
+    fit_meta, part_paths = _merge_fit_parts(
         root,
         parts_dir,
         merge_fits=set(fit_results),
         replace_fits=set(fit_results),
     )
+    row_list = list(rows)
     runs_dir = root / RUNS_DIRNAME
     runs_dir.mkdir(parents=True, exist_ok=True)
-    write_json(runs_dir / SWEEP_RUNS_FILENAME, list(rows), indent=2)
+    write_json(runs_dir / SWEEP_RUNS_FILENAME, row_list, indent=2)
+    write_run_summary(root, row_list, [], fit_meta=fit_meta)
+    _cleanup_fit_parts(parts_dir, part_paths)
     write_run_status(root, "SUCCESS")
     return read_sweep(root)
