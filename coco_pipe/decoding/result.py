@@ -276,11 +276,27 @@ class ExperimentResult:
         folds = pd.DataFrame(fold_rows)
         if "Fold" in folds.columns:
             folds["Fold"] = folds["Fold"].astype("Int64")
+        stats = pd.DataFrame(stat_rows)
+        if not stats.empty:
+            stats = stats.drop(
+                columns=[
+                    c
+                    for c in ("Time", "TrainTime", "TestTime")
+                    if c in stats.columns and stats[c].isna().all()
+                ]
+            )
+            for col in ("NPermutations", "NEff"):
+                if col in stats.columns:
+                    stats[col] = pd.to_numeric(stats[col], errors="coerce").astype(
+                        "Int64"
+                    )
+            if "Significant" in stats.columns:
+                stats["Significant"] = stats["Significant"].astype("boolean")
         return {
             "predictions": predictions,
             "folds": folds,
             "importances": self.get_feature_importances(fold_level=True),
-            "stats": pd.DataFrame(stat_rows),
+            "stats": stats,
         }
 
     @classmethod

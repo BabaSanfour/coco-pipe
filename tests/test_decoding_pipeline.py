@@ -369,6 +369,28 @@ def test_reload_preserves_meta_inferential_unit_and_statistical_nulls(tmp_path):
     )
     assert (sweep_root / "nulls.parquet").is_file()
 
+    summary_json = read_json(sweep_root / "runs" / "run_summary.json")
+    assert "provenance" in summary_json and "versions" in summary_json["provenance"]
+    fit_entry = summary_json["fit_meta"][records[0]["fit"]]
+    assert set(fit_entry) <= {
+        "task",
+        "n_samples",
+        "n_features",
+        "observation_level",
+        "inferential_unit",
+        "statistical_assessment",
+        "time_axis",
+    }
+    for dropped in (
+        "capabilities",
+        "run_manifest",
+        "hardware_provenance",
+        "versions",
+        "git_hash",
+        "os_platform",
+    ):
+        assert dropped not in fit_entry
+
     reloaded = read_sweep(sweep_root).result(records[0]["fit"])
     assert reloaded.meta["task"] == "classification"
     assert reloaded.meta["n_features"] == 4
@@ -379,6 +401,7 @@ def test_reload_preserves_meta_inferential_unit_and_statistical_nulls(tmp_path):
         metric="accuracy", n_bootstraps=12, random_state=0
     )
     assert reloaded_ci.loc[0, "Unit"] == "group_id"
+    assert reloaded_ci.loc[0, "NUnits"] == 10
     pd.testing.assert_frame_equal(
         reloaded_ci,
         in_memory.get_bootstrap_confidence_intervals(

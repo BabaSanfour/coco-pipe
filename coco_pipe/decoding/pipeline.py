@@ -86,6 +86,24 @@ _FINALIZE_LOCK_FILENAME = ".finalize.lock"
 _NON_SCIENTIFIC_CONFIG_KEYS = frozenset(
     {"n_jobs", "verbose", "low_memory", "output_dir"}
 )
+_PROVENANCE_KEYS = (
+    "versions",
+    "git_hash",
+    "os_platform",
+    "python_version",
+    "coco_pipe_version",
+    "timestamp_utc",
+    "command",
+)
+_FIT_META_KEYS = (
+    "task",
+    "n_samples",
+    "n_features",
+    "observation_level",
+    "inferential_unit",
+    "statistical_assessment",
+    "time_axis",
+)
 
 __all__ = [
     "DecodingUnit",
@@ -168,15 +186,6 @@ def _strip_runtime_config(value: Any) -> Any:
     return value
 
 
-def _fit_key(output_dir: str | Path, output_root: str | Path | None = None) -> str:
-    """Stable fit identifier: relative POSIX path inside *output_root*, else str."""
-    out = Path(output_dir)
-    if output_root is not None:
-        with contextlib.suppress(ValueError):
-            return out.resolve().relative_to(Path(output_root).resolve()).as_posix()
-    return str(out)
-
-
 def _part_path(parts_dir: Path, fit_id: str) -> Path:
     return Path(parts_dir) / f"{stable_hash(fit_id, length=16)}{_PART_SUFFIX}"
 
@@ -222,45 +231,13 @@ def _sanitize_parquet_frame(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def _normalize_table_for_parquet(
-    key: str, frame: pd.DataFrame, fit_id: str
-) -> pd.DataFrame:
-    """Attach ``fit`` and enforce stable column dtypes without stringifying ints."""
-    out = frame.copy()
-    out.insert(0, "fit", fit_id)
-    if key == "stats":
-        out = out.drop(
-            columns=[
-                c
-                for c in ("Time", "TrainTime", "TestTime")
-                if c in out.columns and out[c].isna().all()
-            ]
-        )
-        for col in ("NPermutations", "NEff"):
-            if col in out.columns:
-                out[col] = pd.to_numeric(out[col], errors="coerce").astype("Int64")
-        if "Significant" in out.columns:
-            out["Significant"] = out["Significant"].astype("boolean")
-    elif key == "folds" and "Fold" in out.columns:
-        out["Fold"] = out["Fold"].astype("Int64")
-    return _sanitize_parquet_frame(out)
-
-
-def _write_parquet(df: pd.DataFrame, path: Path) -> None:
-    """Atomically write *df* to Parquet after sanitizing mixed object columns."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with atomic_path(path) as tmp:
-        _sanitize_parquet_frame(df).to_parquet(tmp, index=False)
-
-
-def _read_fit_meta(output_root: Path) -> dict[str, Any]:
-    """Read per-fit metadata stored in ``runs/run_summary.json``."""
+def _read_summary_meta(output_root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Read ``(fit_meta, provenance)`` from ``runs/run_summary.json``."""
     path = output_root / RUNS_DIRNAME / RUN_SUMMARY_FILENAME
-    if not path.is_file():
-        return {}
-    loaded = read_json(path)
-    meta = loaded.get("fit_meta") if isinstance(loaded, Mapping) else None
-    return dict(meta) if isinstance(meta, Mapping) else {}
+    loaded = read_json(path) if path.is_file() else {}
+    if not isinstance(loaded, Mapping):
+        return {}, {}
+    return dict(loaded.get("fit_meta") or {}), dict(loaded.get("provenance") or {})
 
 
 def _write_fit_part(
@@ -291,15 +268,20 @@ def _write_fit_part(
     if null_rows:
         source_tables["nulls"] = pd.DataFrame(null_rows)
 
-    normalized = {
-        key: _normalize_table_for_parquet(key, frame, fit_id)
-        for key in _TABLE_FILENAMES
-        if (frame := source_tables.get(key)) is not None and not frame.empty
-    }
+    normalized: dict[str, pd.DataFrame] = {}
+    for key in _TABLE_FILENAMES:
+        frame = source_tables.get(key)
+        if frame is None or frame.empty:
+            continue
+        out = frame.copy()
+        out.insert(0, "fit", fit_id)
+        normalized[key] = _sanitize_parquet_frame(out)
+    raw_meta = make_serializable(getattr(result, "meta", {}) or {})
     payload = {
         "fit": fit_id,
         "tables": normalized,
-        "meta": make_serializable(getattr(result, "meta", {}) or {}),
+        "meta": {k: raw_meta[k] for k in _FIT_META_KEYS if k in raw_meta},
+        "provenance": {k: raw_meta[k] for k in _PROVENANCE_KEYS if k in raw_meta},
         "records": _records_to_json_safe(list(records)),
     }
     part_path = _part_path(parts_dir, fit_id)
@@ -323,12 +305,12 @@ def _merge_fit_parts(
     *,
     merge_fits: set[str],
     replace_fits: set[str],
-) -> tuple[dict[str, Any], list[Path]]:
-    """Merge per-fit bundles into Parquet tables; return ``(fit_meta, part_paths)``.
+) -> tuple[dict[str, Any], dict[str, Any], list[Path]]:
+    """Merge per-fit bundles into Parquet tables.
 
-    Merged part files are returned rather than deleted here so callers can
-    persist ``fit_meta`` (in ``runs/run_summary.json``) before unlinking them
-    via :func:`_cleanup_fit_parts`.
+    Returns ``(fit_meta, provenance, part_paths)`` without deleting merged part
+    files so callers persist ``run_summary.json`` before calling
+    :func:`_cleanup_fit_parts`.
     """
     loaded_parts: dict[str, dict[str, Any]] = {}
     part_paths: list[Path] = []
@@ -341,8 +323,9 @@ def _merge_fit_parts(
             loaded_parts[fit_id] = dict(payload)
             part_paths.append(path)
 
+    prior_meta, prior_provenance = _read_summary_meta(output_root)
     if not loaded_parts and not replace_fits:
-        return _read_fit_meta(output_root), []
+        return prior_meta, prior_provenance, []
 
     drop = replace_fits | set(loaded_parts)
     for key, filename in _TABLE_FILENAMES.items():
@@ -370,34 +353,21 @@ def _merge_fit_parts(
                 if len(frames) == 1
                 else pd.concat(frames, ignore_index=True, sort=False)
             )
-            _write_parquet(merged, table_path)
+            table_path.parent.mkdir(parents=True, exist_ok=True)
+            with atomic_path(table_path) as tmp:
+                _sanitize_parquet_frame(merged).to_parquet(tmp, index=False)
         else:
             table_path.unlink(missing_ok=True)
 
-    fit_meta = {k: v for k, v in _read_fit_meta(output_root).items() if k not in drop}
+    fit_meta = {k: v for k, v in prior_meta.items() if k not in drop}
+    provenance = dict(prior_provenance)
     for fit_id, payload in loaded_parts.items():
-        meta = payload.get("meta")
-        if isinstance(meta, Mapping):
-            fit_meta[fit_id] = dict(meta)
+        if payload.get("meta"):
+            fit_meta[fit_id] = dict(payload["meta"])
+        if payload.get("provenance"):
+            provenance = dict(payload["provenance"])
 
-    return fit_meta, part_paths
-
-
-def _read_runs_by_fit(runs_path: Path) -> dict[str, list[dict[str, Any]]]:
-    """Read ``runs/sweep_runs.json`` indexed by ``fit``."""
-    by_fit: dict[str, list[dict[str, Any]]] = {}
-    if not runs_path.is_file():
-        return by_fit
-    loaded = read_json(runs_path)
-    if not isinstance(loaded, list):
-        return by_fit
-    for rec in loaded:
-        if not isinstance(rec, Mapping):
-            continue
-        fit_val = rec.get("fit")
-        if isinstance(fit_val, str) and fit_val:
-            by_fit.setdefault(fit_val, []).append(dict(rec))
-    return by_fit
+    return fit_meta, provenance, part_paths
 
 
 def _prepare_sweep_state(
@@ -405,7 +375,11 @@ def _prepare_sweep_state(
 ) -> tuple[Path, dict[str, list[dict[str, Any]]], set[str]]:
     """Load prior inventory and recover any completed fit parts in ``.parts/``."""
     parts_dir = output_root / PARTS_DIRNAME
-    prior_by_fit = _read_runs_by_fit(output_root / RUNS_DIRNAME / SWEEP_RUNS_FILENAME)
+    prior_by_fit: dict[str, list[dict[str, Any]]] = {}
+    if (output_root / RUNS_DIRNAME / SWEEP_RUNS_FILENAME).is_file():
+        for rec in load_sweep_records(output_root):
+            if rec.get("fit"):
+                prior_by_fit.setdefault(str(rec["fit"]), []).append(dict(rec))
 
     table_fits: set[str] = set()
     for filename in (FOLDS_FILENAME, PREDICTIONS_FILENAME):
@@ -521,12 +495,15 @@ def run_decoding_unit(
     """
     _validate_save_mode(unit)
     output_dir = Path(unit.output_dir)
-    fit_id = _fit_key(output_dir, output_root)
-    prior = (
-        existing_records
-        if existing_records is not None
-        else (prior_by_fit.get(fit_id) if prior_by_fit is not None else None)
-    )
+    fit_id = str(output_dir)
+    if output_root is not None:
+        with contextlib.suppress(ValueError):
+            fit_id = (
+                output_dir.resolve().relative_to(Path(output_root).resolve()).as_posix()
+            )
+    prior = existing_records
+    if prior is None and prior_by_fit is not None:
+        prior = prior_by_fit.get(fit_id)
     metrics = list(unit.experiment_config.metrics or ())
     y = np.asarray(unit.y)
     groups = None if unit.groups is None else np.asarray(unit.groups)
@@ -705,6 +682,7 @@ def write_run_summary(
     run_metadata: dict[str, Any] | None = None,
     report_path: Path | None = None,
     fit_meta: Mapping[str, Any] | None = None,
+    provenance: Mapping[str, Any] | None = None,
     skipped: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Write ``runs/run_summary.json`` and the top-level status marker.
@@ -742,6 +720,8 @@ def write_run_summary(
         "report_path": str(report_path) if report_path is not None else None,
         **(run_metadata or {}),
     }
+    if provenance:
+        payload["provenance"] = dict(provenance)
     if fit_meta:
         payload["fit_meta"] = dict(fit_meta)
     if skipped:
@@ -813,9 +793,11 @@ class Sweep:
 
     def _load_fit_meta(self, fit: str) -> dict[str, Any] | None:
         if "fit_meta" not in self._cache:
-            self._cache["fit_meta"] = _read_fit_meta(self.root)
-        meta = self._cache["fit_meta"].get(fit)
-        return copy.deepcopy(meta) if isinstance(meta, Mapping) else None
+            self._cache["fit_meta"], self._cache["provenance"] = _read_summary_meta(
+                self.root
+            )
+        merged = {**self._cache["provenance"], **self._cache["fit_meta"].get(fit, {})}
+        return copy.deepcopy(merged) if merged else None
 
     def result(self, fit: str) -> ExperimentResult:
         """Load the reconstructed result of one fit from the run tables."""
@@ -1137,7 +1119,7 @@ def _finalize_sweep(
 
     runs_dir.mkdir(parents=True, exist_ok=True)
     with FileLock(runs_dir / _FINALIZE_LOCK_FILENAME):
-        fit_meta, part_paths = _merge_fit_parts(
+        fit_meta, provenance, part_paths = _merge_fit_parts(
             output_root,
             parts_dir,
             merge_fits=merge_fits,
@@ -1146,10 +1128,13 @@ def _finalize_sweep(
 
         # Re-read on-disk inventory inside the lock so concurrent finalizations
         # do not overwrite each other's unvisited records.
-        merged_prior = {
-            **prior_by_fit,
-            **_read_runs_by_fit(runs_dir / SWEEP_RUNS_FILENAME),
-        }
+        merged_prior = dict(prior_by_fit)
+        if (runs_dir / SWEEP_RUNS_FILENAME).is_file():
+            on_disk: dict[str, list[dict[str, Any]]] = {}
+            for rec in load_sweep_records(output_root):
+                if rec.get("fit"):
+                    on_disk.setdefault(str(rec["fit"]), []).append(dict(rec))
+            merged_prior.update(on_disk)
         all_records = [
             *raw_records,
             *(
@@ -1188,6 +1173,7 @@ def _finalize_sweep(
             primary_mask=primary_mask,
             run_metadata=run_metadata,
             fit_meta=fit_meta,
+            provenance=provenance,
             skipped=skipped,
         )
         # Delete per-fit bundles only after run_summary.json persists fit_meta.

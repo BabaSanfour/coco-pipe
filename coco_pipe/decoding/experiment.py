@@ -40,6 +40,7 @@ from sklearn.utils.multiclass import type_of_target
 from coco_pipe.utils import get_environment_info
 
 from ._constants import CLASSICAL_FAMILIES, GROUP_CV_STRATEGIES, RESULT_SCHEMA_VERSION
+from ._diagnostics import unit_column
 from ._engine import (
     _SafeSelectKBest,
     fit_and_score_fold,
@@ -1006,15 +1007,9 @@ class Experiment:
 
         est = clone(estimator)
 
-        inferential_col = (
-            self._inferential_unit.capitalize()
-            if self._inferential_unit in {"subject", "session", "site"}
-            else (
-                None
-                if self._inferential_unit in {None, "sample", "epoch", "group"}
-                else self._inferential_unit
-            )
-        )
+        inferential_col = unit_column(self._inferential_unit)
+        if inferential_col in {"SampleID", "Group"}:
+            inferential_col = None
         erasure_col = (
             self.config.erasure.condition_column
             if self.config.erasure.enabled

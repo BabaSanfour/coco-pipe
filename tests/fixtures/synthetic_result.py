@@ -264,7 +264,7 @@ def make_synthetic_sweep(
     parts_dir = root / PARTS_DIRNAME
     for fit_id, result in fit_results.items():
         _write_fit_part(parts_dir, fit_id, result)
-    fit_meta, part_paths = _merge_fit_parts(
+    fit_meta, provenance, part_paths = _merge_fit_parts(
         root,
         parts_dir,
         merge_fits=set(fit_results),
@@ -274,7 +274,7 @@ def make_synthetic_sweep(
     runs_dir = root / RUNS_DIRNAME
     runs_dir.mkdir(parents=True, exist_ok=True)
     write_json(runs_dir / SWEEP_RUNS_FILENAME, row_list, indent=2)
-    write_run_summary(root, row_list, [], fit_meta=fit_meta)
+    write_run_summary(root, row_list, [], fit_meta=fit_meta, provenance=provenance)
     _cleanup_fit_parts(parts_dir, part_paths)
     write_run_status(root, "SUCCESS")
     return read_sweep(root)
