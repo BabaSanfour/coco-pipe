@@ -177,18 +177,29 @@ def test_resampled_transformer_cache_matches_uncached_and_row_reordering(
     ).fit(X)
 
     first = transformer.transform(X)
-    np.testing.assert_allclose(first, uncached, rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(first, uncached, rtol=1e-5, atol=1e-5)
     np.testing.assert_array_equal(transformer.transform(X), first)
 
     order = [2, 0, 1]
-    np.testing.assert_array_equal(transformer.transform(X[order]), first[order])
     dup_order = [2, 0, 2, 1]
-    np.testing.assert_array_equal(transformer.transform(X[dup_order]), first[dup_order])
+    if cache_embeddings:
+        np.testing.assert_array_equal(transformer.transform(X[order]), first[order])
+        np.testing.assert_array_equal(
+            transformer.transform(X[dup_order]), first[dup_order]
+        )
+    else:
+        # Different batch order/size can shift CPU float32 forward passes by ~1e-6.
+        np.testing.assert_allclose(
+            transformer.transform(X[order]), first[order], rtol=1e-5, atol=1e-5
+        )
+        np.testing.assert_allclose(
+            transformer.transform(X[dup_order]), first[dup_order], rtol=1e-5, atol=1e-5
+        )
 
     clear_frozen_embedding_cache()
-    np.testing.assert_allclose(transformer.transform(X), uncached, rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(transformer.transform(X), uncached, rtol=1e-5, atol=1e-5)
     np.testing.assert_allclose(
-        transformer.transform(X[order]), uncached[order], rtol=1e-6, atol=1e-6
+        transformer.transform(X[order]), uncached[order], rtol=1e-5, atol=1e-5
     )
     clear_frozen_embedding_cache()
 
