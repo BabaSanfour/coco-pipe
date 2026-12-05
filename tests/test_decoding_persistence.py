@@ -4,41 +4,36 @@ from coco_pipe.decoding.persistence import (
     completed_for_config,
     config_hash,
     load_completed_result_records,
-    write_run_manifest,
     write_run_status,
 )
 
 
-def test_completed_for_config(tmp_path):
+def test_completed_for_config():
     config = {"a": 1}
-    assert completed_for_config(tmp_path, config) is False
-
-    write_run_manifest(tmp_path, {"status": "failed", "reason": "boom"})
-    assert completed_for_config(tmp_path, config) is False
-
-    write_run_manifest(
-        tmp_path, {"status": "success", "config_hash": config_hash(config)}
+    assert completed_for_config(None, config) is False
+    assert (
+        completed_for_config([{"status": "failed", "reason": "boom"}], config) is False
     )
-    assert completed_for_config(tmp_path, config) is True
+
+    records = [{"status": "success", "config_hash": config_hash(config)}]
+    assert completed_for_config(records, config) is True
     with pytest.raises(RuntimeError, match="Config hash mismatch"):
-        completed_for_config(tmp_path, {"a": 2})
+        completed_for_config(records, {"a": 2})
 
 
-def test_load_completed_result_records(tmp_path):
+def test_load_completed_result_records():
     with pytest.raises(RuntimeError, match="no summary to resume from"):
-        load_completed_result_records(tmp_path, {})
+        load_completed_result_records([], {})
 
-    write_run_manifest(
-        tmp_path,
+    records = [
         {
+            "model": "model_A",
             "status": "success",
-            "summary": [{"Model": "model_A", "accuracy": 0.9}],
-            "statistical_assessment": [
-                {"Model": "model_A", "Metric": "accuracy", "PValue": 0.05}
-            ],
-        },
-    )
-    (record,) = load_completed_result_records(tmp_path, {"context": "test"})
+            "accuracy": 0.9,
+            "p_value": 0.05,
+        }
+    ]
+    (record,) = load_completed_result_records(records, {"context": "test"})
     assert record["model"] == "model_A"
     assert record["context"] == "test"
     assert record["status"] == "success"

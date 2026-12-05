@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -16,19 +17,33 @@ from ._constants import RESULT_SCHEMA_VERSION
 from ._diagnostics import (
     confusion_matrix_frame,
     curve_score_groups,
+    optional_values,
     prediction_frame,
+    proba_columns,
     proba_matrix,
     scalar_prediction_frame,
     score_rows,
 )
-from .persistence import (
-    config_hash,
-    make_serializable,
-    redact_sensitive,
-    write_run_manifest,
-)
+from .persistence import make_serializable
 
 logger = logging.getLogger(__name__)
+
+_PREDICTION_CORE_COLUMNS = frozenset(
+    {
+        "fit",
+        "Model",
+        "Fold",
+        "SampleIndex",
+        "SampleID",
+        "Group",
+        "y_true",
+        "y_pred",
+        "y_score",
+        "Time",
+        "TrainTime",
+        "TestTime",
+    }
+)
 
 
 class ExperimentResult:
@@ -186,53 +201,423 @@ class ExperimentResult:
 
         return path
 
-    def export(
-        self,
-        output_dir: str | Path,
-        config: dict[str, Any] | None = None,
-    ) -> dict[str, str]:
-        """Save the result and its run manifest to ``output_dir``.
-
-        Two files are written. ``result.joblib`` is this object: every tidy
-        table (predictions, fold scores, feature importances, ...) is read back
-        from it with :meth:`load` and the ``get_*`` methods. ``run_manifest.json``
-        holds the run config, its hash and the summary rows a resumed sweep
-        needs; it is written last and marks the export as complete.
-
-        Parameters
-        ----------
-        output_dir : str or Path
-            Destination directory.
-        config : dict, optional
-            Effective run config recorded in the manifest.
+    def to_tables(self) -> dict[str, pd.DataFrame]:
+        """Convert this result into tidy tables for run-level Parquet storage.
 
         Returns
         -------
-        dict
-            The paths written, by name.
+        dict[str, pd.DataFrame]
+            ``"predictions"`` (one row per model x sample, or model x sample x time),
+            ``"folds"`` (one row per model x fold with scores, fold metadata JSON,
+            diagnostics JSON, or one error row per failed model), ``"importances"``
+            (one row per model x fold x feature; empty when unavailable), and
+            ``"stats"`` (full-pipeline statistical assessment rows; empty when none
+            ran).
         """
-        output = Path(output_dir)
-        output.mkdir(parents=True, exist_ok=True)
-        effective_config = dict(config or self.config or {})
-        result_path = self.save(output / "result.joblib")
-        manifest = {
-            "config_hash": config_hash(effective_config),
-            "status": "success",
-            "config": redact_sensitive(effective_config),
-            "summary": self.summary().reset_index().to_dict("records"),
+        predictions = self.get_predictions()
+
+        fold_rows: list[dict[str, Any]] = []
+        stat_rows: list[dict[str, Any]] = []
+        for m_name, res in self.raw.items():
+            if "error" in res:
+                fold_rows.append(
+                    {"Model": m_name, "Fold": pd.NA, "error": str(res["error"])}
+                )
+                continue
+            metrics_data = res.get("metrics") or {}
+            diags = res.get("diagnostics") or []
+            metas = res.get("metadata") or []
+            preds = res.get("predictions") or []
+            metric_counts = [
+                len(stats.get("folds") or []) for stats in metrics_data.values()
+            ]
+            n_folds = max(
+                [len(diags), len(metas), len(preds), *metric_counts],
+                default=0,
+            )
+            for fold_idx in range(n_folds):
+                row: dict[str, Any] = {"Model": m_name, "Fold": fold_idx}
+                temporal: dict[str, Any] = {}
+                for metric, stats in metrics_data.items():
+                    fold_vals = stats.get("folds") or []
+                    if fold_idx >= len(fold_vals):
+                        continue
+                    arr = np.asarray(fold_vals[fold_idx])
+                    if arr.ndim == 0:
+                        row[metric] = float(arr)
+                    else:
+                        temporal[metric] = arr.tolist()
+                if temporal:
+                    row["temporal_scores"] = json.dumps(temporal)
+
+                diag = diags[fold_idx] if fold_idx < len(diags) else {}
+                if diag:
+                    row["diagnostics"] = json.dumps(
+                        make_serializable(diag), default=str
+                    )
+                f_meta = metas[fold_idx] if fold_idx < len(metas) else {}
+                if f_meta:
+                    row["metadata"] = json.dumps(make_serializable(f_meta), default=str)
+                fold_rows.append(row)
+
+            for s in res.get("statistical_assessment") or ():
+                stat_rows.append(
+                    {
+                        "Model": m_name,
+                        "Assessment": "full-pipeline",
+                        **{
+                            k: v
+                            for k, v in s.items()
+                            if k not in {"Model", "Assessment"}
+                        },
+                    }
+                )
+
+        folds = pd.DataFrame(fold_rows)
+        if "Fold" in folds.columns:
+            folds["Fold"] = folds["Fold"].astype("Int64")
+        stats = pd.DataFrame(stat_rows)
+        if not stats.empty:
+            stats = stats.drop(
+                columns=[
+                    c
+                    for c in ("Time", "TrainTime", "TestTime")
+                    if c in stats.columns and stats[c].isna().all()
+                ]
+            )
+            for col in ("NPermutations", "NEff"):
+                if col in stats.columns:
+                    stats[col] = pd.to_numeric(stats[col], errors="coerce").astype(
+                        "Int64"
+                    )
+            if "Significant" in stats.columns:
+                stats["Significant"] = stats["Significant"].astype("boolean")
+        return {
+            "predictions": predictions,
+            "folds": folds,
+            "importances": self.get_feature_importances(fold_level=True),
+            "stats": stats,
         }
-        # The fit is complete without its statistical assessment: a failure
-        # there is recorded, not allowed to mark the unit as failed.
-        try:
-            manifest["statistical_assessment"] = pd.DataFrame(
-                self.get_statistical_assessment()
-            ).to_dict("records")
-        except Exception as exc:
-            manifest["export_errors"] = {
-                "statistical_assessment": f"{type(exc).__name__}: {exc}"
+
+    @classmethod
+    def from_tables(
+        cls,
+        predictions: pd.DataFrame | None = None,
+        folds: pd.DataFrame | None = None,
+        importances: pd.DataFrame | None = None,
+        stats: pd.DataFrame | None = None,
+        *,
+        nulls: pd.DataFrame | Mapping[str, Any] | None = None,
+        config: dict[str, Any] | None = None,
+        meta: dict[str, Any] | None = None,
+    ) -> ExperimentResult:
+        """Rebuild an :class:`ExperimentResult` from the tables of :meth:`to_tables`.
+
+        Reconstructs ``raw`` so every ``get_*`` accessor and :meth:`summary` keep
+        working identically to an in-memory result.
+        """
+        preds_df = pd.DataFrame() if predictions is None else predictions
+        folds_df = pd.DataFrame() if folds is None else folds
+        imps_df = pd.DataFrame() if importances is None else importances
+        stats_df = pd.DataFrame() if stats is None else stats
+        nulls_df = nulls if isinstance(nulls, pd.DataFrame) else pd.DataFrame()
+        nulls_map = nulls if isinstance(nulls, Mapping) else {}
+
+        models: list[str] = []
+        for df in (folds_df, preds_df, imps_df, stats_df, nulls_df):
+            if not df.empty and "Model" in df.columns:
+                for name in pd.unique(df["Model"].dropna()):
+                    key = str(name)
+                    if key not in models:
+                        models.append(key)
+        for name in nulls_map:
+            key = str(name)
+            if key not in models:
+                models.append(key)
+
+        resolved_meta = dict(meta or {})
+        resolved_time = resolved_meta.get("time_axis")
+        if resolved_time is None and not preds_df.empty:
+            for t_col in ("Time", "TrainTime"):
+                if t_col in preds_df.columns and preds_df[t_col].notna().any():
+                    resolved_time = pd.unique(preds_df[t_col].dropna()).tolist()
+                    break
+        if resolved_time is not None and "time_axis" not in resolved_meta:
+            resolved_meta["time_axis"] = list(resolved_time)
+        if (
+            "n_samples" not in resolved_meta
+            and not preds_df.empty
+            and "SampleIndex" in preds_df.columns
+        ):
+            resolved_meta["n_samples"] = int(preds_df["SampleIndex"].nunique())
+
+        fold_reserved = {
+            "fit",
+            "Model",
+            "Fold",
+            "error",
+            "temporal_scores",
+            "metadata",
+            "diagnostics",
+        }
+        raw: dict[str, Any] = {}
+        for m_name in models:
+            m_folds = (
+                folds_df[folds_df["Model"].astype(str) == m_name]
+                if not folds_df.empty and "Model" in folds_df.columns
+                else pd.DataFrame()
+            )
+            if (
+                not m_folds.empty
+                and "error" in m_folds.columns
+                and m_folds["error"].notna().any()
+            ):
+                raw[m_name] = {
+                    "error": str(m_folds["error"].dropna().iloc[0]),
+                    "status": "failed",
+                }
+                continue
+
+            m_res: dict[str, Any] = {
+                "status": "success",
+                "metrics": {},
+                "predictions": [],
+                "indices": [],
+                "importances": None,
+                "metadata": [],
+                "diagnostics": [],
             }
-        manifest_path = write_run_manifest(output, manifest)
-        return {"result": str(result_path), "manifest": str(manifest_path)}
+
+            if not preds_df.empty and "Model" in preds_df.columns:
+                m_preds = preds_df[preds_df["Model"].astype(str) == m_name]
+                if not m_preds.empty:
+                    p_cols = proba_columns(m_preds.columns)
+                    s_cols = sorted(
+                        [
+                            c
+                            for c in m_preds.columns
+                            if str(c).startswith("y_score_")
+                            and str(c).rsplit("_", 1)[-1].isdigit()
+                        ],
+                        key=lambda c: int(str(c).rsplit("_", 1)[-1]),
+                    )
+                    meta_cols = [
+                        c
+                        for c in m_preds.columns
+                        if c not in _PREDICTION_CORE_COLUMNS
+                        and c not in p_cols
+                        and c not in s_cols
+                        and m_preds[c].notna().any()
+                    ]
+                    for _, group in m_preds.groupby("Fold", sort=True):
+                        has_time = (
+                            "Time" in group.columns and group["Time"].notna().any()
+                        )
+                        has_gen = (
+                            "TrainTime" in group.columns
+                            and "TestTime" in group.columns
+                            and group["TrainTime"].notna().any()
+                            and group["TestTime"].notna().any()
+                        )
+                        if has_gen:
+                            n_tr = int(group["TrainTime"].nunique(dropna=True))
+                            n_te = int(group["TestTime"].nunique(dropna=True))
+                            step = n_tr * n_te
+                            shape_tail: tuple[int, ...] = (n_tr, n_te)
+                        elif has_time:
+                            n_t = int(group["Time"].nunique(dropna=True))
+                            step = n_t
+                            shape_tail = (n_t,)
+                        else:
+                            step = 1
+                            shape_tail = ()
+                        n_samples = len(group) // step
+                        base = group.iloc[::step]
+                        sample_index = base["SampleIndex"].to_numpy()
+                        sample_id = (
+                            base["SampleID"].to_numpy(dtype=np.int64)
+                            if pd.api.types.is_integer_dtype(base["SampleID"].dtype)
+                            and base["SampleID"].notna().all()
+                            else base["SampleID"].to_numpy()
+                        )
+                        grp = (
+                            None
+                            if "Group" not in base.columns or base["Group"].isna().all()
+                            else (
+                                base["Group"].to_numpy(dtype=np.int64)
+                                if pd.api.types.is_integer_dtype(base["Group"].dtype)
+                                and base["Group"].notna().all()
+                                else base["Group"].to_numpy()
+                            )
+                        )
+                        y_true = base["y_true"].to_numpy()
+                        y_pred = group["y_pred"].to_numpy()
+                        if shape_tail:
+                            y_pred = y_pred.reshape(n_samples, *shape_tail)
+                        fold_data: dict[str, Any] = {
+                            "sample_index": sample_index,
+                            "sample_id": sample_id,
+                            "group": grp,
+                            "y_true": y_true,
+                            "y_pred": y_pred,
+                        }
+                        if meta_cols:
+                            fold_data["sample_metadata"] = {
+                                col: [None if pd.isna(v) else v for v in base[col]]
+                                for col in meta_cols
+                            }
+                        active_p = [c for c in p_cols if group[c].notna().any()]
+                        if active_p:
+                            proba = group[active_p].to_numpy(dtype=float)
+                            if shape_tail:
+                                proba = proba.reshape(
+                                    n_samples, *shape_tail, len(active_p)
+                                )
+                            fold_data["y_proba"] = proba
+                        if (
+                            "y_score" in group.columns
+                            and group["y_score"].notna().any()
+                        ):
+                            score = group["y_score"].to_numpy(dtype=float)
+                            if shape_tail:
+                                score = score.reshape(n_samples, *shape_tail)
+                            fold_data["y_score"] = score
+                        else:
+                            active_s = [c for c in s_cols if group[c].notna().any()]
+                            if active_s:
+                                score = group[active_s].to_numpy(dtype=float)
+                                if shape_tail:
+                                    score = score.reshape(
+                                        n_samples, *shape_tail, len(active_s)
+                                    )
+                                fold_data["y_score"] = score
+                        m_res["predictions"].append(fold_data)
+                        m_res["indices"].append(sample_index)
+
+            if not m_folds.empty:
+                m_folds = m_folds.sort_values("Fold", kind="stable")
+                metric_cols = [
+                    c
+                    for c in m_folds.columns
+                    if c not in fold_reserved and m_folds[c].notna().any()
+                ]
+                for metric in metric_cols:
+                    vals = [float(v) for v in m_folds[metric].to_numpy(dtype=float)]
+                    m_res["metrics"][metric] = {
+                        "mean": float(np.nanmean(vals)),
+                        "std": float(np.nanstd(vals)),
+                        "folds": vals,
+                    }
+                temporal_by_metric: dict[str, list[np.ndarray]] = {}
+                for row in m_folds.to_dict("records"):
+                    if isinstance(row.get("temporal_scores"), str):
+                        for metric, values in json.loads(
+                            row["temporal_scores"]
+                        ).items():
+                            temporal_by_metric.setdefault(metric, []).append(
+                                np.asarray(values, dtype=float)
+                            )
+                    m_res["diagnostics"].append(
+                        json.loads(row["diagnostics"])
+                        if isinstance(row.get("diagnostics"), str)
+                        else {}
+                    )
+                    m_res["metadata"].append(
+                        json.loads(row["metadata"])
+                        if isinstance(row.get("metadata"), str)
+                        else {}
+                    )
+                for metric, fold_arrs in temporal_by_metric.items():
+                    stack = np.stack(fold_arrs)
+                    m_res["metrics"][metric] = {
+                        "mean": float(np.nanmean(stack)),
+                        "std": float(np.nanstd(stack)),
+                        "folds": fold_arrs,
+                    }
+
+            if not imps_df.empty and "Model" in imps_df.columns:
+                m_imps = imps_df[imps_df["Model"].astype(str) == m_name].sort_values(
+                    ["Fold", "Feature"], kind="stable"
+                )
+                if not m_imps.empty:
+                    n_folds_i = int(m_imps["Fold"].nunique())
+                    first_fold = m_imps["Fold"].iloc[0]
+                    feature_names = m_imps[m_imps["Fold"] == first_fold][
+                        "FeatureName"
+                    ].tolist()
+                    stack = (
+                        m_imps["Importance"]
+                        .to_numpy(dtype=float)
+                        .reshape(n_folds_i, len(feature_names))
+                    )
+                    m_res["importances"] = {
+                        "mean": np.mean(stack, axis=0),
+                        "std": np.std(stack, axis=0),
+                        "raw": stack,
+                        "feature_names": feature_names,
+                    }
+
+            if not stats_df.empty and "Model" in stats_df.columns:
+                m_stats = stats_df[stats_df["Model"].astype(str) == m_name]
+                if "Assessment" in m_stats.columns:
+                    m_stats = m_stats[m_stats["Assessment"] == "full-pipeline"]
+                m_stats = m_stats.drop(columns=["fit", "Assessment"], errors="ignore")
+                if not m_stats.empty:
+                    m_res["statistical_assessment"] = [
+                        {
+                            k: (
+                                None
+                                if not isinstance(v, (list, np.ndarray)) and pd.isna(v)
+                                else v
+                            )
+                            for k, v in row.items()
+                        }
+                        for row in m_stats.to_dict("records")
+                    ]
+
+            if not nulls_df.empty and "Model" in nulls_df.columns:
+                m_nulls = nulls_df[nulls_df["Model"].astype(str) == m_name]
+                if not m_nulls.empty:
+                    restored_nulls: dict[str, Any] = {}
+                    for row in m_nulls.to_dict("records"):
+                        raw_payload = row.get("payload")
+                        entry = (
+                            json.loads(raw_payload)
+                            if isinstance(raw_payload, str)
+                            else raw_payload
+                        )
+                        if (
+                            isinstance(entry, dict)
+                            and "values" in entry
+                            and entry["values"] is not None
+                        ):
+                            entry["values"] = np.asarray(entry["values"], dtype=float)
+                        restored_nulls[str(row["Metric"])] = entry
+                    if restored_nulls:
+                        m_res["statistical_nulls"] = restored_nulls
+            elif nulls_map.get(m_name):
+                restored_nulls = {}
+                for metric, raw_entry in nulls_map[m_name].items():
+                    entry = (
+                        dict(raw_entry) if isinstance(raw_entry, Mapping) else raw_entry
+                    )
+                    if (
+                        isinstance(entry, dict)
+                        and "values" in entry
+                        and entry["values"] is not None
+                    ):
+                        entry["values"] = np.asarray(entry["values"], dtype=float)
+                    restored_nulls[str(metric)] = entry
+                if restored_nulls:
+                    m_res["statistical_nulls"] = restored_nulls
+
+            raw[m_name] = m_res
+
+        return cls(
+            raw_results=raw,
+            config=config,
+            meta=resolved_meta,
+        )
 
     @classmethod
     def load(cls, path: str | Path | Any) -> ExperimentResult:
@@ -521,10 +906,6 @@ class ExperimentResult:
         predictions_df : pd.DataFrame
             Tidy DataFrame of predictions. Includes SampleID, y_true, y_pred,
             y_score, and probability columns if available.
-
-        See Also
-        --------
-        ExperimentResult.get_splits : Membership of samples in each fold.
         """
         frames = []
         target_models = [model] if model is not None else self.raw.keys()
@@ -634,8 +1015,6 @@ class ExperimentResult:
         ValueError
             If the model kept no embeddings.
         """
-        from ._diagnostics import optional_values
-
         predictions = self.raw.get(model, {}).get("predictions", [])
         if not predictions or any("embedding" not in fold for fold in predictions):
             raise ValueError(
@@ -659,86 +1038,6 @@ class ExperimentResult:
             ignore_index=True,
         )
         return rows, np.concatenate([fold["embedding"] for fold in predictions])
-
-    def get_splits(self, model: str | None = None) -> pd.DataFrame:
-        """
-        Get outer-CV train/test membership in long format for all models.
-
-        Tracks which samples were used for training and testing in each fold
-        of the cross-validation procedure.
-
-        Parameters
-        ----------
-        model : str, optional
-            The name of the model to filter by. Default is None (all models).
-
-        Returns
-        -------
-        splits_df : pd.DataFrame
-            DataFrame with Model, Fold, Set (train/test), SampleIndex, SampleID,
-            and associated metadata columns (e.g., Subject, Session).
-
-        See Also
-        --------
-        ExperimentResult.get_predictions : Link predictions to splits via SampleID.
-        """
-        from ._diagnostics import optional_values
-
-        all_rows = []
-        target_models = [model] if model is not None else self.raw.keys()
-        for m_name in target_models:
-            res = self.raw.get(m_name, {})
-            if "error" in res:
-                continue
-            for fold_idx, split in enumerate(res.get("splits", [])):
-                for set_name, idx_key, id_key, group_key, meta_key in [
-                    (
-                        "train",
-                        "train_idx",
-                        "train_sample_id",
-                        "train_group",
-                        "train_metadata",
-                    ),
-                    (
-                        "test",
-                        "test_idx",
-                        "test_sample_id",
-                        "test_group",
-                        "test_metadata",
-                    ),
-                ]:
-                    indices = np.asarray(split[idx_key])
-                    n = len(indices)
-                    if n == 0:
-                        continue
-
-                    ids = np.asarray(split[id_key])
-                    groups = optional_values(split.get(group_key), n)
-                    metadata = split.get(meta_key) or {}
-
-                    # Flatten metadata into columns
-                    meta_arrays = {
-                        k: np.asarray(v, dtype=object)[:n] for k, v in metadata.items()
-                    }
-
-                    for i in range(n):
-                        row = {
-                            "Model": m_name,
-                            "Fold": fold_idx,
-                            "Set": set_name,
-                            "SampleIndex": indices[i],
-                            "SampleID": ids[i],
-                            "Group": groups[i],
-                        }
-                        # Add metadata columns
-                        for k, v_arr in meta_arrays.items():
-                            row[k] = v_arr[i]
-                        all_rows.append(row)
-
-        if not all_rows:
-            return pd.DataFrame()
-
-        return pd.DataFrame(all_rows)
 
     def get_fit_diagnostics(self, model: str | None = None) -> pd.DataFrame:
         """
@@ -2160,6 +2459,7 @@ class ExperimentResult:
                 stack = meta.get("selected_features_per_timepoint")
                 if stack is None:
                     continue
+                stack = np.asarray(stack, dtype=bool)
                 n_times, n_feat = stack.shape
                 f_names = meta.get("feature_names")
                 if f_names is None or len(f_names) != n_feat:

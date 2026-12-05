@@ -233,7 +233,7 @@ def test_collect_results_and_result_collection_edge_cases(tmp_path):
     summary = pd.DataFrame({"scope": ["EO"], "accuracy_mean": [0.9]})
     coll = ResultCollection(by=("scope",), results={}, contexts={}, summary=summary)
     assert "_status" not in coll.successful_summary.columns
-    # A directory without result.joblib is recorded as a failed load, not raised.
+    # A directory (not a saved result file) is recorded as a failed load, not raised.
     missing = collect_results([({"scope": "EO"}, tmp_path)], by=("scope",))
     assert (missing.summary["_status"] == "failed").all()
 
