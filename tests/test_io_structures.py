@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 
 from coco_pipe.descriptors import DescriptorPipeline
+from coco_pipe.io import concat_streaming, container_outline
 from coco_pipe.io.structures import DataContainer, aggregate_recordings
 
 
@@ -926,3 +927,81 @@ def test_aggregate_recordings_needs_recordings_and_conditions():
     np.testing.assert_array_equal(recordings.X, [[1.0, 2.0], [4.0, 5.0]])
     with pytest.raises(ValueError, match=r"\['condition'\]"):
         aggregate_recordings(DataContainer(container.data.drop_vars("condition")))
+
+
+def test_concat_streaming_aligns_channels_and_selected_rows():
+    first = DataContainer(
+        X=np.arange(18, dtype=np.float32).reshape(3, 3, 2),
+        dims=("obs", "channel", "time"),
+        coords={
+            "channel": ["Fz", "Cz", "Pz"],
+            "time": np.array([0.0, 0.5]),
+            "subject": ["s1", "s2", "s3"],
+        },
+        y=np.array([0, 1, 0]),
+        ids=np.array(["e0", "e1", "e2"]),
+        meta={"condition": "EO"},
+    )
+    second = DataContainer(
+        X=(100 + np.arange(12, dtype=np.float32)).reshape(2, 3, 2),
+        dims=("obs", "channel", "time"),
+        coords={
+            "channel": ["Pz", "Cz", "O1"],
+            "time": np.array([0.0, 0.5]),
+            "subject": ["s1", "s2"],
+        },
+        y=np.array([1, 0]),
+        ids=np.array(["c0", "c1"]),
+        meta={"condition": "EC"},
+    )
+
+    outline_first = container_outline(first)
+    outline_second = container_outline(second)
+    assert outline_first.X.dtype == np.int8
+    assert outline_first.X.shape == (3, 1)
+
+    balanced = DataContainer.concat([outline_first, outline_second]).balance(
+        target="y", random_state=0
+    )
+    assert np.bincount(balanced.y).tolist() == [2, 2]
+
+    kept_first = outline_first.select(subject=["s1", "s3"])
+    kept_second = outline_second.isel(obs=[1, 0])
+    pooled = concat_streaming(
+        [kept_first, kept_second],
+        [lambda: first, lambda: second],
+        join="inner",
+    )
+
+    assert pooled.dims == ("obs", "channel", "time")
+    assert pooled.X.dtype == np.float32
+    assert pooled.coords["channel"].tolist() == ["Cz", "Pz"]
+    assert pooled.coords["time"].tolist() == [0.0, 0.5]
+    assert pooled.coords["subject"].tolist() == ["s1", "s3", "s2", "s1"]
+    assert pooled.coords["condition"].tolist() == ["EO", "EO", "EC", "EC"]
+    assert pooled.ids.tolist() == ["e0", "e2", "c1", "c0"]
+    assert pooled.y.tolist() == [0, 0, 0, 1]
+    assert pooled.meta == {"source": "concat", "conditions": ["EO", "EC"]}
+    assert set(pooled.coords) == {"channel", "time", "subject", "condition"}
+    np.testing.assert_array_equal(
+        pooled.X,
+        np.array(
+            [
+                [[2, 3], [4, 5]],
+                [[14, 15], [16, 17]],
+                [[108, 109], [106, 107]],
+                [[102, 103], [100, 101]],
+            ],
+            dtype=np.float32,
+        ),
+    )
+
+    reversed_first = first.isel(obs=[2, 1, 0])
+    with pytest.raises(
+        ValueError, match="Loaded container rows do not match its outline"
+    ):
+        concat_streaming(
+            [kept_first, kept_second],
+            [lambda: reversed_first, lambda: second],
+            join="inner",
+        )
