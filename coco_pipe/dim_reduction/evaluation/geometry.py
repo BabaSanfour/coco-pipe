@@ -195,28 +195,35 @@ def _mahalanobis_separation_timecourse(
     regularization: float = 1e-6,
 ) -> np.ndarray:
     """Compute Mahalanobis separation for one label pair."""
-    timecourse = np.zeros(samples_a.shape[1], dtype=float)
-    for t_idx in range(samples_a.shape[1]):
-        points_a = samples_a[:, t_idx, :]
-        points_b = samples_b[:, t_idx, :]
-        # the pseudo-inverse cannot take NaN; a missing point leaves it undefined
-        if np.isnan(points_a).any() or np.isnan(points_b).any():
-            timecourse[t_idx] = np.nan
-            continue
-        centroid_a = np.mean(points_a, axis=0)
-        centroid_b = np.mean(points_b, axis=0)
-        diff = centroid_a - centroid_b
+    n_times = samples_a.shape[1]
+    n_dims = samples_a.shape[2]
+    timecourse = np.full(n_times, np.nan, dtype=float)
 
-        centered_a = points_a - centroid_a
-        centered_b = points_b - centroid_b
-        scatter = centered_a.T @ centered_a + centered_b.T @ centered_b
-        dof = max(points_a.shape[0] + points_b.shape[0] - 2, 1)
-        covariance = scatter / float(dof)
-        covariance = covariance + regularization * np.eye(covariance.shape[0])
+    # the pseudo-inverse cannot take NaN; a missing point leaves it undefined
+    valid = ~(
+        np.isnan(samples_a).any(axis=(0, 2)) | np.isnan(samples_b).any(axis=(0, 2))
+    )
+    if not np.any(valid):
+        return timecourse
 
-        inv_covariance = np.linalg.pinv(covariance)
-        mahal_sq = float(diff.T @ inv_covariance @ diff)
-        timecourse[t_idx] = np.sqrt(max(mahal_sq, 0.0))
+    va = samples_a[:, valid, :]
+    vb = samples_b[:, valid, :]
+    centroid_a = np.mean(va, axis=0)
+    centroid_b = np.mean(vb, axis=0)
+    diff = centroid_a - centroid_b
+
+    centered_a = va - centroid_a[None, :, :]
+    centered_b = vb - centroid_b[None, :, :]
+    scatter = np.einsum("nti,ntj->tij", centered_a, centered_a) + np.einsum(
+        "nti,ntj->tij", centered_b, centered_b
+    )
+    dof = float(max(samples_a.shape[0] + samples_b.shape[0] - 2, 1))
+    reg_eye = regularization * np.eye(n_dims, dtype=float)[None, :, :]
+    covariance = scatter / dof + reg_eye
+
+    inv_covariance = np.linalg.pinv(covariance)
+    mahal_sq = np.einsum("ti,tij,tj->t", diff, inv_covariance, diff)
+    timecourse[valid] = np.sqrt(np.maximum(mahal_sq, 0.0))
     return timecourse
 
 

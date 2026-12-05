@@ -1482,3 +1482,39 @@ def test_geometry_curvature_gradient():
     assert curv.shape == (100,)
     # Curvature of a unit circle is ~1 (might vary slightly at edges with np.gradient)
     assert np.allclose(curv[10:-10], 1.0, atol=0.1)
+
+
+def test_mahalanobis_separation_matches_per_time_reference_with_nan():
+    rng = np.random.default_rng(17)
+    n_a, n_b, n_times, n_dims = 7, 9, 15, 4
+    reg = 1e-5
+    samples_a = rng.normal(size=(n_a, n_times, n_dims))
+    samples_b = rng.normal(loc=1.5, scale=0.8, size=(n_b, n_times, n_dims))
+    samples_a[2, 6, 1] = np.nan
+    samples_b[4, 11, 3] = np.nan
+
+    traj = np.concatenate([samples_a, samples_b], axis=0)
+    labels = np.array(["A"] * n_a + ["B"] * n_b)
+    got = trajectory_separation(traj, labels, method="mahalanobis", regularization=reg)[
+        ("A", "B")
+    ]
+
+    expected = np.full(n_times, np.nan, dtype=float)
+    dof = float(max(n_a + n_b - 2, 1))
+    for t_idx in range(n_times):
+        pa = samples_a[:, t_idx, :]
+        pb = samples_b[:, t_idx, :]
+        if np.isnan(pa).any() or np.isnan(pb).any():
+            continue
+        ma = np.mean(pa, axis=0)
+        mb = np.mean(pb, axis=0)
+        ca = pa - ma
+        cb = pb - mb
+        cov = (ca.T @ ca + cb.T @ cb) / dof + reg * np.eye(n_dims)
+        diff = ma - mb
+        expected[t_idx] = float(np.sqrt(max(diff @ np.linalg.pinv(cov) @ diff, 0.0)))
+
+    np.testing.assert_array_equal(np.flatnonzero(np.isnan(got)), [6, 11])
+    np.testing.assert_allclose(
+        got[~np.isnan(got)], expected[~np.isnan(expected)], rtol=1e-11, atol=1e-11
+    )
