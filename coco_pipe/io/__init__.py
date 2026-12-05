@@ -38,7 +38,12 @@ from .quality import (
     resolve_qc_status,
     run_qc,
 )
-from .structures import DataContainer, aggregate_recordings
+from .structures import (
+    DataContainer,
+    aggregate_recordings,
+    concat_streaming,
+    container_outline,
+)
 from .transform import SklearnWrapper
 from .units import iter_analysis_units, split_unit_sensor
 from .utils import (
@@ -85,6 +90,8 @@ __all__ = [
     "compute_feature_missingness",
     "compute_row_outlier_scores",
     "compute_subject_outlier_burden",
+    "concat_streaming",
+    "container_outline",
     "drop_epoch_outliers",
     "drop_subject_outliers",
     "fingerprint_container",

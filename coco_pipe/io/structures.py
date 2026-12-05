@@ -37,11 +37,12 @@ Examples
 """
 
 import fnmatch
+import gc
 import logging
 import re
 import warnings
 import zlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from types import MappingProxyType
 from typing import Any
@@ -145,6 +146,49 @@ _AGGREGATE_STATS = {
 
 
 _SAVE_FORMAT = "coco_pipe.DataContainer/1"
+_OUTLINE_META = "_outline_spec"
+_OUTLINE_ROW = "_outline_row"
+
+
+def _align_non_obs(
+    arrays: list[xr.DataArray], join: str
+) -> tuple[list[xr.DataArray], dict[str, list[Any]]]:
+    """Align non-obs dimensions of ``arrays`` by label and verify matching sizes."""
+    base = arrays[0]
+    if "obs" not in base.dims:
+        raise ValueError("Containers must include an 'obs' dimension.")
+    if any(array.dims != base.dims for array in arrays[1:]):
+        raise ValueError("All containers must have matching dims.")
+    if join not in {"exact", "inner"}:
+        raise ValueError("`join` must be 'exact' or 'inner'.")
+
+    for dim in (d for d in base.dims if d != "obs"):
+        labelled = [dim in array.indexes for array in arrays]
+        if any(labelled) and not all(labelled):
+            raise ValueError(f"Some containers have no '{dim}' labels.")
+        if not labelled[0]:
+            if any(array.sizes[dim] != base.sizes[dim] for array in arrays[1:]):
+                raise ValueError(
+                    "All containers must have matching non-obs dimensions."
+                )
+        elif join == "exact" and any(
+            set(array.indexes[dim]) != set(base.indexes[dim]) for array in arrays[1:]
+        ):
+            raise ValueError(
+                f"The containers have different '{dim}' labels; pass "
+                "join='inner' to keep the labels they share."
+            )
+
+    aligned = list(xr.align(*arrays, join="inner", exclude=["obs"], copy=False))
+    keep_by_dim: dict[str, list[Any]] = {}
+    for dim in aligned[0].indexes:
+        if dim == "obs":
+            continue
+        labels = aligned[0].indexes[dim].tolist()
+        if not labels:
+            raise ValueError(f"The containers share no '{dim}' label.")
+        keep_by_dim[dim] = labels
+    return aligned, keep_by_dim
 
 
 class DataContainer:
@@ -401,43 +445,7 @@ class DataContainer:
         if not containers:
             raise ValueError("Need at least one container to concatenate.")
 
-        base = containers[0]
-        if "obs" not in base.dims:
-            raise ValueError("Containers must include an 'obs' dimension.")
-        if any(container.dims != base.dims for container in containers[1:]):
-            raise ValueError("All containers must have matching dims.")
-        if join not in {"exact", "inner"}:
-            raise ValueError("`join` must be 'exact' or 'inner'.")
-
-        arrays = [container.data for container in containers]
-        for dim in base.dims:
-            if dim == "obs" or dim not in base.data.indexes:
-                continue
-            if any(dim not in array.indexes for array in arrays):
-                raise ValueError(f"Some containers have no '{dim}' labels.")
-            labels = [array.indexes[dim].tolist() for array in arrays]
-            if join == "inner":
-                shared = set.intersection(*(set(values) for values in labels))
-                keep = [value for value in labels[0] if value in shared]
-                if not keep:
-                    raise ValueError(f"The containers share no '{dim}' label.")
-            elif any(set(values) != set(labels[0]) for values in labels[1:]):
-                raise ValueError(
-                    f"The containers have different '{dim}' labels; pass "
-                    "join='inner' to keep the labels they share."
-                )
-            else:
-                keep = labels[0]
-            arrays = [
-                array if values == keep else array.sel({dim: keep})
-                for array, values in zip(arrays, labels, strict=True)
-            ]
-        other_sizes = {dim: n for dim, n in arrays[0].sizes.items() if dim != "obs"}
-        if any(
-            {dim: n for dim, n in array.sizes.items() if dim != "obs"} != other_sizes
-            for array in arrays[1:]
-        ):
-            raise ValueError("All containers must have matching non-obs dimensions.")
+        arrays, _ = _align_non_obs([container.data for container in containers], join)
 
         if fill_condition_from_meta and not any(
             "condition" in array.coords for array in arrays
@@ -1749,4 +1757,205 @@ def aggregate_recordings(container: DataContainer) -> DataContainer:
                 strict=True,
             )
         ]
+    )
+
+
+def _non_obs_template(spec: dict[str, Any]) -> xr.DataArray:
+    """Zero-observation DataArray carrying a container's non-obs layout and coords."""
+    dims = spec["dims"]
+    shape = tuple(0 if dim == "obs" else spec["sizes"][dim] for dim in dims)
+    return xr.DataArray(
+        np.empty(shape, dtype=spec["dtype"]),
+        dims=dims,
+        coords=spec["coords"],
+    )
+
+
+def container_outline(container: DataContainer) -> DataContainer:
+    """Return a lightweight, payload-free outline of ``container``.
+
+    Keeps observation coordinates, ``ids``, ``y``, and ``meta`` together with
+    each row's original position and the non-obs layout needed by
+    :func:`concat_streaming`, replacing ``X`` with one ``int8`` zero per row.
+    Standard observation operations (:meth:`~DataContainer.select`,
+    :meth:`~DataContainer.isel`, :meth:`~DataContainer.balance`,
+    :meth:`~DataContainer.concat`) work on an outline and keep row positions
+    aligned.
+
+    Parameters
+    ----------
+    container : DataContainer
+        Source container with an ``obs`` dimension.
+
+    Returns
+    -------
+    DataContainer
+        Payload-free outline with dims ``("obs", "_outline")``.
+
+    Raises
+    ------
+    ValueError
+        If ``container`` has no ``obs`` dimension or is already an outline.
+    """
+    if "obs" not in container.dims:
+        raise ValueError("Outline requires an 'obs' dimension.")
+    if _OUTLINE_META in container.meta:
+        raise ValueError("Container is already an outline.")
+    n_obs = container.data.sizes["obs"]
+    coords: dict[str, tuple[tuple[str, ...], np.ndarray]] = {
+        name: (coord.dims, coord.values)
+        for name, coord in container.data.coords.items()
+        if coord.dims == ("obs",)
+    }
+    coords[_OUTLINE_ROW] = (("obs",), np.arange(n_obs, dtype=np.intp))
+    meta = {
+        **container.meta,
+        _OUTLINE_META: {
+            "dims": container.dims,
+            "sizes": dict(container.data.sizes),
+            "dtype": container.X.dtype,
+            "coords": {
+                name: (coord.dims, coord.values)
+                for name, coord in container.data.coords.items()
+                if "obs" not in coord.dims
+            },
+        },
+    }
+    data = xr.DataArray(
+        np.zeros((n_obs, 1), dtype=np.int8),
+        dims=("obs", "_outline"),
+        coords=coords,
+        attrs=meta,
+    )
+    return DataContainer(data)
+
+
+def concat_streaming(
+    outlines: Sequence[DataContainer],
+    loaders: Sequence[Callable[[], DataContainer]],
+    join: str = "inner",
+) -> DataContainer:
+    """Concatenate containers along ``obs`` by streaming one input at a time.
+
+    Allocates the output array once from ``outlines`` (from
+    :func:`container_outline`, optionally subset or reordered with
+    :meth:`~DataContainer.select`, :meth:`~DataContainer.isel`, or
+    :meth:`~DataContainer.balance`), then calls each loader in ``loaders`` once
+    in order, copies the rows kept by its outline and the aligned non-obs
+    labels into the output buffer, and frees the loaded container.
+
+    Parameters
+    ----------
+    outlines : sequence of DataContainer
+        One or more outlines from :func:`container_outline`.
+    loaders : sequence of callable
+        Zero-argument callables returning the full :class:`DataContainer` for
+        each outline, in matching order.
+    join : {"inner", "exact"}, default="inner"
+        How non-obs dimension labels must agree across inputs. Matches
+        :meth:`DataContainer.concat`.
+
+    Returns
+    -------
+    DataContainer
+        Concatenated container matching :meth:`DataContainer.concat` over the
+        same observation subsets, with internal outline metadata removed.
+
+    Raises
+    ------
+    ValueError
+        If ``outlines`` is empty, ``outlines`` and ``loaders`` differ in
+        length, an input is not a container outline, ``join`` is invalid,
+        non-obs dimensions or labels are incompatible, or a loader returns a
+        container that does not match its outline.
+    """
+    outlines = list(outlines)
+    loaders = list(loaders)
+    if not outlines:
+        raise ValueError("Need at least one outline to concatenate.")
+    if len(outlines) != len(loaders):
+        raise ValueError("`outlines` and `loaders` must have the same length.")
+    for outline in outlines:
+        if (
+            not isinstance(outline, DataContainer)
+            or _OUTLINE_META not in outline.meta
+            or _OUTLINE_ROW not in outline.data.coords
+        ):
+            raise ValueError(
+                "All inputs must be outlines created by `container_outline`."
+            )
+
+    templates, keep_by_dim = _align_non_obs(
+        [_non_obs_template(outline.meta[_OUTLINE_META]) for outline in outlines],
+        join,
+    )
+    dims = templates[0].dims
+    obs_axis = dims.index("obs")
+    pooled_n_obs = sum(outline.data.sizes["obs"] for outline in outlines)
+    pooled_shape = tuple(
+        pooled_n_obs if dim == "obs" else templates[0].sizes[dim] for dim in dims
+    )
+    dtype = np.result_type(
+        *(outline.meta[_OUTLINE_META]["dtype"] for outline in outlines)
+    )
+    pooled_X = np.empty(pooled_shape, dtype=dtype)
+
+    offset = 0
+    for outline, loader in zip(outlines, loaders, strict=True):
+        spec = outline.meta[_OUTLINE_META]
+        rows = np.asarray(outline.data.coords[_OUTLINE_ROW].values, dtype=np.intp)
+        loaded = loader()
+        if loaded.dims != dims or dict(loaded.data.sizes) != spec["sizes"]:
+            raise ValueError("Loaded container shape or dims do not match its outline.")
+        if outline.ids is not None and (
+            loaded.ids is None
+            or not np.array_equal(np.asarray(loaded.ids)[rows], outline.ids)
+        ):
+            raise ValueError("Loaded container rows do not match its outline.")
+        n_rows = len(rows)
+        if n_rows:
+            indexers: dict[str, np.ndarray] = {}
+            if not (
+                n_rows == loaded.data.sizes["obs"]
+                and np.array_equal(rows, np.arange(n_rows))
+            ):
+                indexers["obs"] = rows
+            for dim, keep in keep_by_dim.items():
+                if dim not in loaded.data.indexes:
+                    raise ValueError(f"Loaded container has no '{dim}' labels.")
+                if loaded.data.indexes[dim].tolist() != keep:
+                    idx = loaded.data.indexes[dim].get_indexer(keep)
+                    if (idx < 0).any():
+                        raise ValueError(
+                            f"Loaded container is missing expected '{dim}' labels."
+                        )
+                    indexers[dim] = idx
+            target = [slice(None)] * pooled_X.ndim
+            target[obs_axis] = slice(offset, offset + n_rows)
+            dest = pooled_X[tuple(target)]
+            if not indexers:
+                dest[...] = loaded.X
+            elif len(indexers) == 1 and loaded.X.dtype == pooled_X.dtype:
+                dim, idx = next(iter(indexers.items()))
+                np.take(loaded.X, idx, axis=dims.index(dim), out=dest)
+            else:
+                dest[...] = loaded.data.isel(indexers).values
+            offset += n_rows
+        del loaded
+        gc.collect()
+
+    merged_obs = DataContainer.concat(outlines)
+    coords = {
+        name: (coord.dims, coord.values) for name, coord in templates[0].coords.items()
+    }
+    for name, coord in merged_obs.data.coords.items():
+        if name != _OUTLINE_ROW:
+            coords[name] = (coord.dims, coord.values)
+    return DataContainer(
+        xr.DataArray(
+            pooled_X,
+            dims=dims,
+            coords=coords,
+            attrs=dict(merged_obs.data.attrs),
+        )
     )

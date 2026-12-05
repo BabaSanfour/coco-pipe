@@ -68,6 +68,16 @@ Common transformations return new containers (nothing mutates in place):
    container.save("data.pkl")
    restored = DataContainer.load("data.pkl")
 
+To concatenate containers too large to hold in memory together, take a
+payload-free :func:`~coco_pipe.io.container_outline` of each container and
+release its data before selecting, indexing, or balancing observations on the
+outlines. Pass the kept outlines with a loader per input to
+:func:`~coco_pipe.io.concat_streaming`, which allocates the concatenated array
+once, reloads each container in turn to copy its kept rows and shared labels,
+and frees it immediately. Peak memory stays near one input plus the result, and
+the returned :class:`~coco_pipe.io.DataContainer` matches
+:meth:`DataContainer.concat`.
+
 2. Loading Data
 ===============
 
