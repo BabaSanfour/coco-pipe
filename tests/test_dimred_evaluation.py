@@ -1482,3 +1482,179 @@ def test_geometry_curvature_gradient():
     assert curv.shape == (100,)
     # Curvature of a unit circle is ~1 (might vary slightly at edges with np.gradient)
     assert np.allclose(curv[10:-10], 1.0, atol=0.1)
+
+
+def test_mahalanobis_separation_matches_per_time_reference_with_nan():
+    rng = np.random.default_rng(17)
+    n_a, n_b, n_times, n_dims = 7, 9, 15, 4
+    reg = 1e-5
+    samples_a = rng.normal(size=(n_a, n_times, n_dims))
+    samples_b = rng.normal(loc=1.5, scale=0.8, size=(n_b, n_times, n_dims))
+    samples_a[2, 6, 1] = np.nan
+    samples_b[4, 11, 3] = np.nan
+
+    traj = np.concatenate([samples_a, samples_b], axis=0)
+    labels = np.array(["A"] * n_a + ["B"] * n_b)
+    got = trajectory_separation(traj, labels, method="mahalanobis", regularization=reg)[
+        ("A", "B")
+    ]
+
+    expected = np.full(n_times, np.nan, dtype=float)
+    dof = float(max(n_a + n_b - 2, 1))
+    for t_idx in range(n_times):
+        pa = samples_a[:, t_idx, :]
+        pb = samples_b[:, t_idx, :]
+        if np.isnan(pa).any() or np.isnan(pb).any():
+            continue
+        ma = np.mean(pa, axis=0)
+        mb = np.mean(pb, axis=0)
+        ca = pa - ma
+        cb = pb - mb
+        cov = (ca.T @ ca + cb.T @ cb) / dof + reg * np.eye(n_dims)
+        diff = ma - mb
+        expected[t_idx] = float(np.sqrt(max(diff @ np.linalg.pinv(cov) @ diff, 0.0)))
+
+    np.testing.assert_array_equal(np.flatnonzero(np.isnan(got)), [6, 11])
+    np.testing.assert_allclose(
+        got[~np.isnan(got)], expected[~np.isnan(expected)], rtol=1e-11, atol=1e-11
+    )
+
+
+def test_smooth_trajectory_matches_gaussian_filter1d_at_sigma_over_dt():
+    from scipy.ndimage import gaussian_filter1d
+
+    from coco_pipe.dim_reduction import smooth_trajectory
+
+    dt = 0.02
+    times = np.arange(80, dtype=float) * dt
+    rng = np.random.default_rng(1)
+    traj = rng.normal(size=(3, times.size, 2))
+    sigma = 0.06  # 3.0 samples
+
+    expected = gaussian_filter1d(traj, sigma=sigma / dt, axis=-2, mode="nearest")
+    np.testing.assert_allclose(
+        smooth_trajectory(traj, sigma=sigma, time=times),
+        expected,
+        rtol=1e-12,
+        atol=1e-12,
+    )
+    np.testing.assert_allclose(
+        smooth_trajectory(traj, sigma=sigma, dt=dt), expected, rtol=1e-12, atol=1e-12
+    )
+    np.testing.assert_array_equal(smooth_trajectory(traj, sigma=0.0, time=times), traj)
+
+
+def test_smooth_trajectory_is_zero_phase_on_symmetric_pulse():
+    from coco_pipe.dim_reduction import smooth_trajectory
+
+    times = np.linspace(-2.0, 2.0, 201)  # dt = 0.02
+    pulse = np.exp(-0.5 * (times / 0.25) ** 2)
+    traj = np.stack([pulse, -pulse], axis=-1)[None]
+
+    sm = smooth_trajectory(traj, sigma=0.06, time=times)
+    assert times[int(np.argmax(sm[0, :, 0]))] == pytest.approx(0.0, abs=1e-12)
+    assert times[int(np.argmin(sm[0, :, 1]))] == pytest.approx(0.0, abs=1e-12)
+
+
+@pytest.mark.parametrize(("sigma_samples", "expected_radius"), [(2.0, 8), (2.2, 9)])
+def test_smooth_trajectory_nan_spreads_only_within_kernel_reach(
+    sigma_samples, expected_radius
+):
+    from coco_pipe.dim_reduction import smooth_trajectory
+
+    dt = 0.02
+    times = np.arange(100, dtype=float) * dt
+    traj = np.ones((2, times.size, 2), dtype=float)
+    gap_idx = 50
+    # Default truncate=4.0 gives half-width int(4.0 * sigma / dt + 0.5)
+    traj[1, gap_idx, 0] = np.nan
+
+    sm = smooth_trajectory(traj, sigma=sigma_samples * dt, time=times)
+    assert np.all(np.isfinite(sm[0]))
+    assert np.all(np.isfinite(sm[1, :, 1]))
+    expected_nan_idx = np.arange(
+        gap_idx - expected_radius, gap_idx + expected_radius + 1
+    )
+    np.testing.assert_array_equal(
+        np.flatnonzero(np.isnan(sm[1, :, 0])), expected_nan_idx
+    )
+
+
+def test_smooth_trajectory_rejects_invalid_time_or_sigma():
+    from coco_pipe.dim_reduction import smooth_trajectory
+
+    with pytest.raises(ValueError, match="at least two time points"):
+        smooth_trajectory(np.ones((1, 2)), sigma=0.1, time=np.array([0.0]))
+    with pytest.raises(ValueError, match="non-negative"):
+        smooth_trajectory(np.ones((5, 2)), sigma=-0.1, dt=0.1)
+    with pytest.raises(ValueError, match="`dt` must be finite and > 0"):
+        smooth_trajectory(np.ones((5, 2)), sigma=0.1, dt=0.0)
+
+
+def test_trajectory_turn_time_recovers_exact_1d_breakpoint():
+    from coco_pipe.dim_reduction import trajectory_turn_time
+
+    times = np.round(np.arange(0.0, 2.001, 0.01), 6)
+    true_tau = 0.9
+    y1 = (
+        1.5
+        + 2.0 * np.minimum(times - true_tau, 0.0)
+        - 3.0 * np.maximum(times - true_tau, 0.0)
+    )
+    tau, details = trajectory_turn_time(
+        y1[:, None], times, window=(0.2, 1.8), margin=0.2, step=0.05
+    )
+    assert float(tau) == pytest.approx(true_tau, abs=1e-9)
+    assert float(details["r2"]) == pytest.approx(1.0, abs=1e-10)
+    assert float(details["sse"]) == pytest.approx(0.0, abs=1e-10)
+    assert float(details["turn_angle"]) == pytest.approx(np.pi, abs=1e-6)
+    np.testing.assert_allclose(details["slope_before"], [2.0], atol=1e-9)
+    np.testing.assert_allclose(details["slope_after"], [-3.0], atol=1e-9)
+
+
+def test_trajectory_turn_time_recovers_multidim_angle_and_propagates_nan():
+    from coco_pipe.dim_reduction import trajectory_turn_time
+
+    times = np.round(np.arange(0.0, 2.001, 0.01), 6)
+    true_tau = 1.1
+    b1 = np.array([1.0, 0.0, 0.0, 0.0])
+    b2 = np.array([0.0, 2.0, 0.0, 0.0])
+    y4 = (
+        np.minimum(times - true_tau, 0.0)[:, None] * b1
+        + np.maximum(times - true_tau, 0.0)[:, None] * b2
+    )
+    batch = np.stack([y4, y4.copy()], axis=0)
+    batch[1, 60, 0] = np.nan
+
+    taus, details = trajectory_turn_time(
+        batch, times, window=(0.2, 1.8), margin=0.2, step=0.05
+    )
+    assert taus.shape == (2,)
+    assert taus[0] == pytest.approx(true_tau, abs=1e-9)
+    assert details["turn_angle"][0] == pytest.approx(np.pi / 2.0, abs=1e-6)
+    np.testing.assert_allclose(details["slope_before"][0], b1, atol=1e-9)
+    np.testing.assert_allclose(details["slope_after"][0], b2, atol=1e-9)
+    assert np.isnan(taus[1])
+    assert np.isnan(details["r2"][1])
+
+
+def test_match_components_hungarian_with_sign_and_rank_shifts():
+    from coco_pipe.dim_reduction import match_components
+
+    rng = np.random.default_rng(123)
+    q_mat, _ = np.linalg.qr(rng.normal(size=(10, 6)))
+    ref = q_mat.T  # (6, 10) orthonormal rows
+    # Permute candidate so ref 0->0 (+), 1->2 (-), 2->1 (+), 3->4 (-)
+    cand = np.stack([ref[0], ref[2], -ref[1], ref[5], -ref[3], ref[4]], axis=0)
+    res = match_components(ref, cand, n_reference=4)
+
+    np.testing.assert_array_equal(res["ref_indices"], [0, 1, 2, 3])
+    np.testing.assert_array_equal(res["matched_indices"], [0, 2, 1, 4])
+    np.testing.assert_array_equal(res["rank_shifts"], [0, 1, -1, 1])
+    np.testing.assert_array_equal(res["signs"], [1.0, -1.0, 1.0, -1.0])
+    np.testing.assert_allclose(res["abs_cosines"], np.ones(4), atol=1e-12)
+
+    with pytest.raises(ValueError, match="non-zero"):
+        match_components(np.zeros((2, 4)), cand[:2, :4])
+    with pytest.raises(ValueError, match="`reference` must contain at least one"):
+        match_components(np.empty((0, 4)), cand[:2, :4])

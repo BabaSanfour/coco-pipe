@@ -1,0 +1,1 @@
+Added ``trajectory_turn_time(traj, time, *, window=None, margin=0.0, step=None)`` to ``coco_pipe.dim_reduction`` to estimate trajectory turn-time latencies and fit diagnostics via continuous two-segment piecewise-linear regression over a knot grid.

@@ -471,3 +471,98 @@ def test_a_trial_with_a_gap_reports_nan_for_the_metrics_that_use_it():
     assert values.loc["straight_distance", 1] == pytest.approx(
         np.linalg.norm(traj[1, -1] - traj[1, 0])
     )
+
+
+def test_kinematic_timecourses_align_each_metric_to_its_own_time_axis():
+    dt = 0.05
+    times = np.arange(12, dtype=float) * dt
+    traj = np.zeros((1, times.size, 2), dtype=float)
+    traj[0, :, 0] = 3.0 * times**2 + 2.0 * times**3
+    traj[0, :, 1] = 0.5 * times
+    res = TrajectoryResult(traj, times, ["s1"], ["c1"])
+
+    df = res.get_kinematic_timecourses(
+        ["speed", "curvature", "turning_angle", "acceleration", "jerk"]
+    )
+    by_metric = {m: g.sort_values("time") for m, g in df.groupby("metric")}
+
+    np.testing.assert_allclose(by_metric["speed"]["time"].to_numpy(), times[:-1])
+    np.testing.assert_allclose(by_metric["curvature"]["time"].to_numpy(), times[1:-1])
+    np.testing.assert_allclose(
+        by_metric["turning_angle"]["time"].to_numpy(), times[1:-1]
+    )
+    np.testing.assert_allclose(by_metric["acceleration"]["time"].to_numpy(), times)
+    np.testing.assert_allclose(by_metric["jerk"]["time"].to_numpy(), times)
+
+
+def test_kinematic_timecourses_scale_acceleration_and_jerk_by_dt():
+    # Central differences of a cubic polynomial are exact in the interior:
+    # first gradient of c*t^3 is 3*c*t^2 + c*dt^2 (constant shift), so the
+    # second gradient equals 6*c*t on [2:-2] and third equals 6*c on [3:-3].
+    dt = 0.05
+    times = np.arange(14, dtype=float) * dt
+    traj = np.zeros((1, times.size, 2), dtype=float)
+    traj[0, :, 0] = 3.0 * times**2 + 2.0 * times**3
+    res = TrajectoryResult(traj, times, ["s1"], ["c1"])
+
+    df = res.get_kinematic_timecourses(["acceleration", "jerk"])
+    by_metric = {m: g.sort_values("time") for m, g in df.groupby("metric")}
+
+    acc = by_metric["acceleration"]["value"].to_numpy()
+    np.testing.assert_allclose(
+        acc[2:-2], 6.0 + 12.0 * times[2:-2], rtol=1e-11, atol=1e-11
+    )
+
+    jerk = by_metric["jerk"]["value"].to_numpy()
+    np.testing.assert_allclose(jerk[3:-3], 12.0, rtol=1e-10, atol=1e-10)
+
+
+def test_per_trial_scalars_scale_mean_acceleration_and_jerk_by_dt():
+    dt = 0.05
+    n_times = 12
+    times = np.arange(n_times, dtype=float) * dt
+
+    # Quadratic x(t) = 3*t^2 has exact edge_order=1 second gradient:
+    # [3, 4.5, 6, ..., 6, 4.5, 3], whose mean is 6 - 9 / n_times.
+    quad = np.zeros((1, n_times, 2), dtype=float)
+    quad[0, :, 0] = 3.0 * times**2
+    quad_scalars = (
+        TrajectoryResult(quad, times, ["s1"], ["c1"])
+        .get_per_trial_scalars()
+        .set_index("metric")["value"]
+    )
+    assert quad_scalars["mean_acceleration"] == pytest.approx(
+        6.0 - 9.0 / n_times, rel=1e-12, abs=1e-12
+    )
+
+    # Cubic x(t) = 2*t^3: verify mean_jerk scales as 1 / dt**3 against dt=1.0
+    # and matches the exact closed-form mean of trajectory_jerk(cubic, dt=dt).
+    from coco_pipe.dim_reduction.evaluation.geometry import (
+        trajectory_jerk as geom_jerk,
+    )
+
+    cubic = np.zeros((1, n_times, 2), dtype=float)
+    cubic[0, :, 0] = 2.0 * times**3
+    cubic_scalars = (
+        TrajectoryResult(cubic, times, ["s1"], ["c1"])
+        .get_per_trial_scalars()
+        .set_index("metric")["value"]
+    )
+    expected_mean_jerk = float(np.mean(geom_jerk(cubic, dt=dt)))
+    unit_dt_mean_jerk = float(np.mean(geom_jerk(cubic, dt=1.0)))
+    assert cubic_scalars["mean_jerk"] == pytest.approx(
+        expected_mean_jerk, rel=1e-12, abs=1e-12
+    )
+    assert cubic_scalars["mean_jerk"] == pytest.approx(
+        unit_dt_mean_jerk / (dt**3), rel=1e-12, abs=1e-12
+    )
+
+
+def test_kinematic_timecourses_rejects_non_uniform_time_for_acceleration_and_jerk():
+    non_uniform = np.array([0.0, 0.01, 0.02, 0.05, 0.06, 0.07])
+    traj = np.zeros((1, non_uniform.size, 2), dtype=float)
+    res = TrajectoryResult(traj, non_uniform, ["s1"], ["c1"])
+
+    for metric in ("acceleration", "jerk"):
+        with pytest.raises(ValueError, match="uniformly spaced"):
+            res.get_kinematic_timecourses([metric])

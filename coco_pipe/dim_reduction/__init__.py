@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING
 
-from .analysis import interpret_features
+from .analysis import interpret_features, match_components
 from .artifacts import (
     EVAL_METRIC_COLUMNS,
     EVAL_RUN_KEY_FIELDS,
@@ -21,6 +21,7 @@ from .config import DEFAULT_EVAL_GROUP_COL, METHODS, parse_eval_specs
 from .core import DimReduction
 from .evaluation.geometry import (
     moving_average,
+    smooth_trajectory,
     trajectory_acceleration,
     trajectory_auc_speed,
     trajectory_cohesion,
@@ -34,6 +35,7 @@ from .evaluation.geometry import (
     trajectory_separation,
     trajectory_speed,
     trajectory_tortuosity,
+    trajectory_turn_time,
     trajectory_turning_angle,
 )
 from .evaluation.metrics import (
@@ -142,6 +144,7 @@ __all__ = [
     "lcmc",
     "load_fit_artifact",
     "load_fit_runs",
+    "match_components",
     "moving_average",
     "occurrence_aligned_positions",
     "paired_condition_stats",
@@ -154,6 +157,7 @@ __all__ = [
     "save_fit_artifact",
     "shepard_diagram_data",
     "slice_fit_artifact",
+    "smooth_trajectory",
     "supports_nested_components",
     "trajectory_acceleration",
     "trajectory_auc_speed",
@@ -168,6 +172,7 @@ __all__ = [
     "trajectory_separation",
     "trajectory_speed",
     "trajectory_tortuosity",
+    "trajectory_turn_time",
     "trajectory_turning_angle",
     "trustworthiness",
     "update_runs",

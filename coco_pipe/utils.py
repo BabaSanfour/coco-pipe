@@ -474,3 +474,39 @@ def permute_labels_within_strata(
         None if blocks is None else np.asarray(blocks),
     )
     return draw(np.random.default_rng(random_state))
+
+
+def _sample_variance_and_participation_ratio(
+    X: np.ndarray,
+    *,
+    mean: np.ndarray | None = None,
+) -> tuple[float, float]:
+    """Return total sample variance and full-spectrum participation ratio.
+
+    For centered data ``X_c`` of shape ``(n_samples, n_features)``, the sample
+    covariance eigenvalues ``lambda_i`` satisfy
+    ``sum(lambda_i) = tr(G) / (n - 1)`` and
+    ``sum(lambda_i**2) = ||G||_F**2 / (n - 1)**2`` where ``G = X_c.T @ X_c``
+    (or ``X_c @ X_c.T``, whichever is smaller). This computes both quantities
+    without materializing the larger matrix or truncating to ``n_components``.
+    A numerically zero variance spectrum has participation ratio ``0.0``.
+    """
+    arr = np.asarray(X, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[0] < 2 or arr.shape[1] == 0:
+        return 0.0, 0.0
+    center = arr.mean(axis=0) if mean is None else np.asarray(mean, dtype=np.float64)
+    centered = arr - center
+    gram = (
+        centered.T @ centered
+        if centered.shape[1] <= centered.shape[0]
+        else centered @ centered.T
+    )
+    dof = float(centered.shape[0] - 1)
+    total_sample_variance = float(np.trace(gram)) / dof
+    sum_squared_eigenvalues = float(np.sum(gram * gram)) / (dof * dof)
+    if total_sample_variance <= 0.0 or sum_squared_eigenvalues <= np.finfo(float).eps:
+        return total_sample_variance, 0.0
+    participation_ratio = float(
+        (total_sample_variance * total_sample_variance) / sum_squared_eigenvalues
+    )
+    return total_sample_variance, participation_ratio

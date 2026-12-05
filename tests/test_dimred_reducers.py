@@ -196,6 +196,41 @@ def test_pca_reports_its_variance():
     assert pr == pytest.approx(1.0, abs=1e-3)
 
 
+@pytest.mark.parametrize("shape", [(60, 12), (12, 40)])
+def test_pca_participation_ratio_uses_full_spectrum_independent_of_n_components(shape):
+    rng = np.random.default_rng(42)
+    data = rng.normal(size=shape) @ np.diag(np.geomspace(5.0, 0.2, shape[1]))
+    centered = data - data.mean(axis=0)
+    eigvals = np.linalg.svd(centered, compute_uv=False) ** 2 / (shape[0] - 1)
+    expected_pr = float((eigvals.sum() ** 2) / (eigvals**2).sum())
+
+    for k in (1, 2, 3, 5, None):
+        reducer = reducers.PCAReducer(n_components=k, svd_solver="covariance_eigh")
+        reducer.fit(data)
+        assert reducer.participation_ratio_ == pytest.approx(expected_pr, rel=1e-10)
+        if k is None:
+            assert reducer.components_.shape[0] == min(shape)
+
+
+def test_dimreduction_pca_supports_n_components_none():
+    from coco_pipe.dim_reduction import DimReduction
+
+    rng = np.random.default_rng(7)
+    data = rng.normal(size=(40, 10))
+    dr = DimReduction("PCA", n_components=None, svd_solver="covariance_eigh").fit(data)
+    assert dr.get_components().shape == (10, 10)
+    assert dr.transform(data).shape == (40, 10)
+
+
+def test_non_pca_reducers_reject_n_components_none():
+    from coco_pipe.dim_reduction import DimReduction
+
+    with pytest.raises(ValueError, match="requires an integer `n_components`"):
+        reducers.IsomapReducer(n_components=None)
+    with pytest.raises(ValueError, match="Only PCAReducer supports"):
+        DimReduction("Isomap", n_components=None)
+
+
 def test_incremental_pca_learns_batch_by_batch():
     data = np.random.default_rng(0).random((100, 10))
     streamed = reducers.IncrementalPCAReducer(n_components=2, unsupported_param=1)

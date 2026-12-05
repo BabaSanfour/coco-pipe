@@ -36,7 +36,10 @@ from typing import Any
 import numpy as np
 from sklearn.decomposition import PCA, IncrementalPCA
 
-from ...utils import import_optional_dependency
+from ...utils import (
+    _sample_variance_and_participation_ratio,
+    import_optional_dependency,
+)
 from .base import ArrayLike, BaseReducer
 
 __all__ = [
@@ -112,8 +115,9 @@ class PCAReducer(BaseReducer):
 
     Parameters
     ----------
-    n_components : int, default=2
-        Number of principal components to keep.
+    n_components : int or None, default=2
+        Number of principal components to keep. ``None`` keeps all
+        ``min(n_samples, n_features)`` components.
     **kwargs : dict
         Additional keyword arguments forwarded to
         `sklearn.decomposition.PCA` after signature filtering. Common options
@@ -157,6 +161,8 @@ class PCAReducer(BaseReducer):
     (100, 3)
     """
 
+    _ALLOWS_NONE_COMPONENTS = True
+
     @property
     def capabilities(self) -> dict:
         """
@@ -177,18 +183,20 @@ class PCAReducer(BaseReducer):
             nested_components=True,
         )
 
-    def __init__(self, n_components: int = 2, **kwargs):
+    def __init__(self, n_components: int | None = 2, **kwargs):
         """
         Initialize the PCA reducer.
 
         Parameters
         ----------
-        n_components : int, default=2
-            Number of principal components to keep.
+        n_components : int or None, default=2
+            Number of principal components to keep. ``None`` keeps all
+            components.
         **kwargs : dict
             Additional keyword arguments forwarded to `PCA` after filtering.
         """
         super().__init__(n_components=n_components, **kwargs)
+        self._participation_ratio: float | None = None
 
     def fit(self, X: ArrayLike, y: ArrayLike | None = None) -> "PCAReducer":
         """
@@ -218,6 +226,9 @@ class PCAReducer(BaseReducer):
         """
         self.model = self._build_estimator(PCA)
         self.model.fit(X)
+        _, self._participation_ratio = _sample_variance_and_participation_ratio(
+            X, mean=self.model.mean_
+        )
         return self
 
     def transform(self, X: ArrayLike, *, center: bool = True) -> np.ndarray:
@@ -279,22 +290,24 @@ class PCAReducer(BaseReducer):
     @property
     def participation_ratio_(self) -> float:
         """
-        Effective dimensionality computed as the Participation Ratio.
+        Effective dimensionality computed as the full-spectrum Participation Ratio.
+
+        Computed across all eigenvalues of the fitted data's sample covariance
+        matrix, so it does not depend on ``n_components``.
 
         Returns
         -------
         float
-            Participation ratio of the retained components.
+            Full-spectrum participation ratio.
 
         Raises
         ------
         RuntimeError
             If the reducer has not been fitted.
         """
-        evr = self.explained_variance_ratio_
-        if evr.sum() == 0:
-            return 0.0
-        return float((evr.sum() ** 2) / (evr**2).sum())
+        if self.model is None:
+            raise RuntimeError("Model is not fitted yet.")
+        return float(self._participation_ratio)
 
     @property
     def components_(self) -> np.ndarray:

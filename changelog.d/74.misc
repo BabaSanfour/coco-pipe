@@ -1,0 +1,1 @@
+Vectorized ``_mahalanobis_separation_timecourse`` across finite time points for faster Mahalanobis trajectory separation while preserving NaN propagation at missing time points.

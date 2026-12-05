@@ -24,7 +24,7 @@ respect the method contract documented here.
 import os
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, ClassVar
 
 import numpy as np
 
@@ -111,17 +111,31 @@ class BaseReducer(ABC):
     ...         return self.model.transform(X)
     """
 
-    def __init__(self, n_components: int = 2, **kwargs):
+    _ALLOWS_NONE_COMPONENTS: ClassVar[bool] = False
+
+    def __init__(self, n_components: int | None = 2, **kwargs):
         """
         Initialize the reducer.
 
         Parameters
         ----------
-        n_components : int, default=2
-            The target number of dimensions.
+        n_components : int or None, default=2
+            Target number of dimensions. ``None`` keeps all components and is
+            supported only by :class:`~coco_pipe.dim_reduction.PCAReducer`.
         **kwargs : dict
             Additional keyword arguments for the underlying model.
+
+        Raises
+        ------
+        ValueError
+            If ``n_components`` is ``None`` on a reducer that requires an
+            explicit integer dimensionality.
         """
+        if n_components is None and not self._ALLOWS_NONE_COMPONENTS:
+            raise ValueError(
+                f"{type(self).__name__} requires an integer `n_components`; got None. "
+                "Only PCAReducer supports `n_components=None`."
+            )
         self.n_components = n_components
         self.params = kwargs
         self.model = None

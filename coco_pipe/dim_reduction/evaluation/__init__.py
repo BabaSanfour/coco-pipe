@@ -1,6 +1,7 @@
 from .core import MethodSelector
 from .geometry import (
     moving_average,
+    smooth_trajectory,
     trajectory_acceleration,
     trajectory_auc_speed,
     trajectory_cohesion,
@@ -14,6 +15,7 @@ from .geometry import (
     trajectory_separation,
     trajectory_speed,
     trajectory_tortuosity,
+    trajectory_turn_time,
     trajectory_turning_angle,
 )
 from .metrics import (
@@ -49,6 +51,7 @@ __all__ = [
     "permutation_familywise_separation_auc",
     "permutation_null_separation_auc",
     "shepard_diagram_data",
+    "smooth_trajectory",
     "trajectory_acceleration",
     "trajectory_auc_speed",
     "trajectory_cohesion",
@@ -62,6 +65,7 @@ __all__ = [
     "trajectory_separation",
     "trajectory_speed",
     "trajectory_tortuosity",
+    "trajectory_turn_time",
     "trajectory_turning_angle",
     "trustworthiness",
 ]

@@ -21,6 +21,8 @@ The public surface is explicit and array-first:
 - ``interpret_features(...)`` is a pure backend that combines one or more of
   these analyses and returns normalized payloads plus tidy records for future
   manager/report integration.
+- ``match_components(...)`` aligns two sets of linear component loadings
+  one-to-one by absolute cosine similarity.
 
 Author: Hamza Abdelhedi (hamza.abdelhedi@umontreal.ca)
 """
@@ -31,6 +33,7 @@ from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 from scipy.stats import spearmanr
 
 from ..utils import import_optional_dependency
@@ -39,6 +42,7 @@ __all__ = [
     "correlate_features",
     "gradient_importance",
     "interpret_features",
+    "match_components",
     "perturbation_importance",
 ]
 
@@ -558,4 +562,128 @@ def interpret_features(
     return {
         "analysis": analysis_payload,
         "records": records,
+    }
+
+
+def match_components(
+    reference: np.ndarray,
+    candidate: np.ndarray,
+    *,
+    n_reference: int | None = None,
+) -> dict[str, np.ndarray]:
+    """
+    Match reference component loadings one-to-one against candidate components.
+
+    Solves the linear sum assignment problem [1]_ via the rectangular 2D
+    assignment algorithm in :func:`scipy.optimize.linear_sum_assignment` [2]_
+    to maximize the sum of absolute cosine similarities between the first
+    ``n_reference`` rows of ``reference`` and all rows of ``candidate``.
+
+    Parameters
+    ----------
+    reference : np.ndarray of shape (k_ref, n_features)
+        Reference component loading matrix.
+    candidate : np.ndarray of shape (k_cand, n_features)
+        Candidate component loading matrix to match against.
+    n_reference : int, optional
+        Number of leading reference components to match. Defaults to all rows
+        of ``reference``.
+
+    Returns
+    -------
+    dict of str to np.ndarray
+        Mapping with keys:
+
+        - ``ref_indices``: 0-based indices into ``reference`` (``0..m-1``)
+        - ``matched_indices``: matched 0-based indices into ``candidate``
+        - ``cosines``: signed cosine similarities
+        - ``abs_cosines``: absolute cosine similarities in ``[0, 1]``
+        - ``signs``: ``+1.0`` or ``-1.0`` sign alignment factors
+        - ``rank_shifts``: ``matched_indices - ref_indices``
+
+    Raises
+    ------
+    ValueError
+        If ``reference`` or ``candidate`` is not 2D, their feature dimensions
+        differ, ``n_reference`` is outside ``[1, k_ref]``, ``reference`` has
+        zero rows, ``candidate`` has fewer rows than ``reference``, or any
+        loading vector is non-finite or has zero Euclidean norm.
+
+    Notes
+    -----
+    Linear dimensionality reduction components (such as PCA eigenvectors) are
+    identified only up to sign: multiplying a component vector by ``-1``
+    produces an equivalent axis. Matching therefore maximizes the sum of
+    **absolute** cosine similarities, while ``signs`` reports ``+1.0`` or
+    ``-1.0`` so callers can flip matched candidate loadings or scores to match
+    the orientation of ``reference``.
+
+    References
+    ----------
+    .. [1] Kuhn, H. W. (1955). "The Hungarian method for the assignment
+       problem". *Naval Research Logistics Quarterly*, 2(1-2), 83-97.
+    .. [2] Crouse, D. F. (2016). "On implementing 2D rectangular assignment
+       algorithms". *IEEE Transactions on Aerospace and Electronic Systems*,
+       52(4), 1679-1696. https://doi.org/10.1109/TAES.2016.140952
+
+    See Also
+    --------
+    correlate_features : Spearman correlations between features and embedding axes.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> ref = np.eye(3)
+    >>> cand = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    >>> res = match_components(ref, cand)
+    >>> res["matched_indices"].tolist(), res["signs"].tolist()
+    ([1, 0, 2], [1.0, -1.0, 1.0])
+    """
+    ref = np.asarray(reference, dtype=float)
+    cand = np.asarray(candidate, dtype=float)
+    if ref.ndim != 2 or cand.ndim != 2:
+        raise ValueError("`reference` and `candidate` must be 2D loading matrices.")
+    if ref.shape[1] != cand.shape[1]:
+        raise ValueError(
+            "`reference` and `candidate` must share the same feature dimension; "
+            f"got {ref.shape[1]} and {cand.shape[1]}."
+        )
+    if ref.shape[0] == 0:
+        raise ValueError("`reference` must contain at least one component.")
+    if n_reference is not None:
+        if n_reference < 1 or n_reference > ref.shape[0]:
+            raise ValueError(
+                f"`n_reference` must be between 1 and {ref.shape[0]}; "
+                f"got {n_reference}."
+            )
+        ref = ref[:n_reference]
+    if cand.shape[0] < ref.shape[0]:
+        raise ValueError(
+            "`candidate` must contain at least as many components as `reference` "
+            f"({cand.shape[0]} < {ref.shape[0]})."
+        )
+
+    if not (np.all(np.isfinite(ref)) and np.all(np.isfinite(cand))):
+        raise ValueError("Component loadings must be finite.")
+    ref_norms = np.linalg.norm(ref, axis=1)
+    cand_norms = np.linalg.norm(cand, axis=1)
+    if np.any(ref_norms <= 0.0) or np.any(cand_norms <= 0.0):
+        raise ValueError("Component loadings must have non-zero Euclidean norm.")
+
+    cos_matrix = (ref / ref_norms[:, None]) @ (cand / cand_norms[:, None]).T
+    cos_matrix = np.clip(cos_matrix, -1.0, 1.0)
+    row_ind, col_ind = linear_sum_assignment(-np.abs(cos_matrix))
+    order = np.argsort(row_ind)
+    ref_indices = row_ind[order].astype(int)
+    matched_indices = col_ind[order].astype(int)
+    cosines = cos_matrix[ref_indices, matched_indices]
+    abs_cosines = np.abs(cosines)
+    signs = np.where(cosines < 0.0, -1.0, 1.0)
+    return {
+        "ref_indices": ref_indices,
+        "matched_indices": matched_indices,
+        "cosines": cosines,
+        "abs_cosines": abs_cosines,
+        "signs": signs,
+        "rank_shifts": (matched_indices - ref_indices).astype(int),
     }

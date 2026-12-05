@@ -9,6 +9,8 @@ Functions
 ---------
 moving_average
     Smooth a one-dimensional timecourse with a valid-mode moving average.
+smooth_trajectory
+    Smooth trajectories along time with a zero-phase Gaussian kernel.
 trajectory_acceleration
     Compute instantaneous acceleration magnitude from second-order derivatives.
 trajectory_jerk
@@ -27,6 +29,8 @@ trajectory_separation
     Compute time-resolved group separation across time using a selected method.
 trajectory_tortuosity
     Compute the ratio between path length and net displacement.
+trajectory_turn_time
+    Estimate trajectory turn-time latency by two-segment piecewise-linear regression.
 trajectory_turning_angle
     Compute local turning angles between consecutive trajectory segments.
 
@@ -45,9 +49,11 @@ from __future__ import annotations
 import itertools
 
 import numpy as np
+from scipy.ndimage import gaussian_filter1d
 
 __all__ = [
     "moving_average",
+    "smooth_trajectory",
     "trajectory_acceleration",
     "trajectory_auc_speed",
     "trajectory_cohesion",
@@ -61,8 +67,22 @@ __all__ = [
     "trajectory_separation",
     "trajectory_speed",
     "trajectory_tortuosity",
+    "trajectory_turn_time",
     "trajectory_turning_angle",
 ]
+
+
+def _uniform_time_step(time: np.ndarray) -> float:
+    """Return the uniform positive step of a 1D strictly increasing time axis."""
+    time_arr = np.asarray(time, dtype=float)
+    if time_arr.ndim != 1 or time_arr.size < 2:
+        raise ValueError("`time` must be a 1D array with at least two time points.")
+    diffs = np.diff(time_arr)
+    if not np.all(np.isfinite(diffs)) or np.any(diffs <= 0):
+        raise ValueError("`time` must be finite and strictly increasing.")
+    if not np.allclose(diffs, diffs[0], rtol=1e-4, atol=1e-9):
+        raise ValueError("`time` must be uniformly spaced for this metric.")
+    return float(diffs[0])
 
 
 def _validate_trajectory_array(traj: np.ndarray, min_timepoints: int = 2) -> np.ndarray:
@@ -182,28 +202,35 @@ def _mahalanobis_separation_timecourse(
     regularization: float = 1e-6,
 ) -> np.ndarray:
     """Compute Mahalanobis separation for one label pair."""
-    timecourse = np.zeros(samples_a.shape[1], dtype=float)
-    for t_idx in range(samples_a.shape[1]):
-        points_a = samples_a[:, t_idx, :]
-        points_b = samples_b[:, t_idx, :]
-        # the pseudo-inverse cannot take NaN; a missing point leaves it undefined
-        if np.isnan(points_a).any() or np.isnan(points_b).any():
-            timecourse[t_idx] = np.nan
-            continue
-        centroid_a = np.mean(points_a, axis=0)
-        centroid_b = np.mean(points_b, axis=0)
-        diff = centroid_a - centroid_b
+    n_times = samples_a.shape[1]
+    n_dims = samples_a.shape[2]
+    timecourse = np.full(n_times, np.nan, dtype=float)
 
-        centered_a = points_a - centroid_a
-        centered_b = points_b - centroid_b
-        scatter = centered_a.T @ centered_a + centered_b.T @ centered_b
-        dof = max(points_a.shape[0] + points_b.shape[0] - 2, 1)
-        covariance = scatter / float(dof)
-        covariance = covariance + regularization * np.eye(covariance.shape[0])
+    # the pseudo-inverse cannot take NaN; a missing point leaves it undefined
+    valid = ~(
+        np.isnan(samples_a).any(axis=(0, 2)) | np.isnan(samples_b).any(axis=(0, 2))
+    )
+    if not np.any(valid):
+        return timecourse
 
-        inv_covariance = np.linalg.pinv(covariance)
-        mahal_sq = float(diff.T @ inv_covariance @ diff)
-        timecourse[t_idx] = np.sqrt(max(mahal_sq, 0.0))
+    va = samples_a[:, valid, :]
+    vb = samples_b[:, valid, :]
+    centroid_a = np.mean(va, axis=0)
+    centroid_b = np.mean(vb, axis=0)
+    diff = centroid_a - centroid_b
+
+    centered_a = va - centroid_a[None, :, :]
+    centered_b = vb - centroid_b[None, :, :]
+    scatter = np.einsum("nti,ntj->tij", centered_a, centered_a) + np.einsum(
+        "nti,ntj->tij", centered_b, centered_b
+    )
+    dof = float(max(samples_a.shape[0] + samples_b.shape[0] - 2, 1))
+    reg_eye = regularization * np.eye(n_dims, dtype=float)[None, :, :]
+    covariance = scatter / dof + reg_eye
+
+    inv_covariance = np.linalg.pinv(covariance)
+    mahal_sq = np.einsum("ti,tij,tj->t", diff, inv_covariance, diff)
+    timecourse[valid] = np.sqrt(np.maximum(mahal_sq, 0.0))
     return timecourse
 
 
@@ -1063,3 +1090,295 @@ def trajectory_auc_speed(
         raise ValueError("`dt` must be > 0.")
     speed = step_dist / dt
     return np.trapezoid(speed, dx=dt, axis=-1)
+
+
+def smooth_trajectory(
+    traj: np.ndarray,
+    sigma: float,
+    *,
+    time: np.ndarray | None = None,
+    dt: float = 1.0,
+) -> np.ndarray:
+    """
+    Smooth trajectories along time with a zero-phase Gaussian kernel.
+
+    Applies :func:`scipy.ndimage.gaussian_filter1d` along axis ``-2`` with
+    ``mode="nearest"``, preserving the input trajectory length.
+
+    Parameters
+    ----------
+    traj : np.ndarray of shape (..., n_times, n_dims)
+        Trajectory array with time on axis ``-2`` and coordinates on axis ``-1``.
+    sigma : float
+        Gaussian standard deviation in the units of ``time`` (or ``dt`` when
+        ``time`` is omitted). ``0`` returns a copy of ``traj``.
+    time : np.ndarray of shape (n_times,), optional
+        Uniformly spaced, strictly increasing timestamps with at least two time
+        points, used to convert ``sigma`` to samples.
+    dt : float, default=1.0
+        Uniform positive time step used when ``time`` is omitted.
+
+    Returns
+    -------
+    np.ndarray of shape (..., n_times, n_dims)
+        Smoothed trajectory array.
+
+    Raises
+    ------
+    ValueError
+        If ``traj`` has fewer than two dimensions, ``sigma`` is negative or
+        non-finite, ``time`` does not match the time axis or is not uniformly
+        spaced with at least two points, or ``dt`` is non-positive or
+        non-finite.
+
+    Notes
+    -----
+    A NaN sample spreads across neighboring time points within the truncated
+    Gaussian kernel support (``int(4.0 * sigma / dt + 0.5)`` samples on each
+    side, matching ``lw = int(truncate * sd + 0.5)`` with default
+    ``truncate=4.0`` in :func:`scipy.ndimage.gaussian_filter1d`), leaving time
+    points outside that reach finite.
+
+    See Also
+    --------
+    moving_average : One-dimensional valid-mode boxcar smoother.
+    trajectory_speed : First-order trajectory dynamics.
+    trajectory_curvature : Geometric bending of a trajectory.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> times = np.linspace(0.0, 1.0, 101)
+    >>> traj = np.stack([np.sin(2 * np.pi * times), np.cos(2 * np.pi * times)], axis=1)
+    >>> smooth_trajectory(traj, sigma=0.05, time=times).shape
+    (101, 2)
+    """
+    traj = _validate_trajectory_array(traj, min_timepoints=1)
+    if sigma < 0 or not np.isfinite(sigma):
+        raise ValueError("`sigma` must be finite and non-negative.")
+    if time is not None:
+        time_arr = np.asarray(time, dtype=float)
+        if time_arr.ndim != 1 or time_arr.size != traj.shape[-2]:
+            raise ValueError(
+                "`time` must be a 1D array matching the time axis of `traj`."
+            )
+        step = _uniform_time_step(time_arr)
+    else:
+        if dt <= 0 or not np.isfinite(dt):
+            raise ValueError("`dt` must be finite and > 0.")
+        step = float(dt)
+    if sigma == 0.0:
+        return traj.copy()
+    sigma_samples = float(sigma) / step
+    return gaussian_filter1d(traj, sigma=sigma_samples, axis=-2, mode="nearest")
+
+
+def trajectory_turn_time(
+    traj: np.ndarray,
+    time: np.ndarray,
+    *,
+    window: tuple[float, float] | None = None,
+    margin: float = 0.0,
+    step: float | None = None,
+) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """
+    Estimate trajectory turn-time latency by two-segment piecewise-linear regression.
+
+    Fits a continuous two-segment linear model joined at a single unknown break
+    point ``tau`` [1]_, searching candidate knots on a grid to minimize the
+    total residual sum of squares across all trajectory coordinates [2]_.
+
+    Parameters
+    ----------
+    traj : np.ndarray of shape (..., n_times, n_dims)
+        Trajectory array with time on axis ``-2`` and coordinates on axis ``-1``.
+    time : np.ndarray of shape (n_times,)
+        Strictly increasing finite timestamps matching the time axis of ``traj``.
+    window : tuple of (float, float), optional
+        Closed time interval ``(tmin, tmax)`` over which the segmented model is
+        fitted. Defaults to ``(time[0], time[-1])``.
+    margin : float, default=0.0
+        Minimum time margin kept on each side of ``window`` when forming the
+        candidate break-point grid, restricting knots to
+        ``[tmin + margin, tmax - margin]``.
+    step : float, optional
+        Uniform spacing for the candidate break-point grid inside
+        ``[tmin + margin, tmax - margin]``. When ``None``, candidate knots are
+        the sample timestamps inside that interval.
+
+    Returns
+    -------
+    turn_time : np.ndarray of shape (...)
+        Best-fitting break point ``tau`` for each trajectory (NaN when any
+        sample of the trajectory inside ``window`` is non-finite).
+    details : dict of str to np.ndarray
+        Fit diagnostics per trajectory:
+
+        - ``"turn_angle"`` : shape ``(...)``, angle in radians between the
+          pre-break and post-break velocity vectors (NaN if either slope is zero).
+        - ``"r2"`` : shape ``(...)``, total variance explained across coordinates.
+        - ``"sse"`` : shape ``(...)``, minimum residual sum of squares.
+        - ``"slope_before"`` : shape ``(..., n_dims)``, fitted slope vector for
+          ``t <= tau``.
+        - ``"slope_after"`` : shape ``(..., n_dims)``, fitted slope vector for
+          ``t >= tau``.
+
+    Raises
+    ------
+    ValueError
+        If ``traj`` has fewer than two dimensions or fewer than three time
+        points, ``time`` is not finite and strictly increasing or does not match
+        ``traj``, ``window`` is invalid or has fewer than 4 samples, ``margin``
+        is negative or leaves no interior range, ``step`` is non-positive or
+        non-finite, or no candidate knot has at least 2 samples on each side.
+
+    Notes
+    -----
+    For each candidate break point :math:`\\tau`, the multivariate continuous
+    hinge model is
+
+    .. math::
+
+        \\mathbf{x}(t) = \\mathbf{a}
+            + \\mathbf{b}_1 \\min(t - \\tau, 0)
+            + \\mathbf{b}_2 \\max(t - \\tau, 0),
+
+    fitted by ordinary least squares over all samples inside ``window`` via
+    reduced QR factorization of the 3-column design matrix. The break point
+    :math:`\\hat{\\tau}` minimizes the sum of squared residuals summed across
+    all ``n_dims`` coordinates, estimating the time at which the trajectory
+    changes velocity rate or direction (works in 1D as well as higher
+    dimensions).
+
+    Candidate knots lie in ``[tmin + margin, tmax - margin]``—either on the
+    observed sample timestamps (``step=None``) or on the uniform grid
+    ``tmin + margin + k * step``. Only knots with at least two observed samples
+    strictly before ``tau`` and at least two strictly after ``tau`` are
+    evaluated, ensuring full column rank for the 3-column design matrix.
+
+    References
+    ----------
+    .. [1] Hudson, D. J. (1966). "Fitting segmented curves whose join points
+       have to be estimated". *Journal of the American Statistical Association*,
+       61(316), 1097-1129. https://doi.org/10.1080/01621459.1966.10482198
+    .. [2] Lerman, P. M. (1980). "Fitting segmented regression models by grid
+       search". *Journal of the Royal Statistical Society: Series C (Applied
+       Statistics)*, 29(1), 77-84.
+
+    See Also
+    --------
+    smooth_trajectory : Zero-phase Gaussian smoothing before derivative or turn fits.
+    trajectory_turning_angle : Local discrete turning angles between segments.
+    trajectory_curvature : Local geometric curvature.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> t = np.linspace(0.0, 2.0, 201)
+    >>> traj = np.column_stack([np.minimum(t - 1.0, 0.0), np.maximum(t - 1.0, 0.0)])
+    >>> tau, details = trajectory_turn_time(traj, t, margin=0.2, step=0.1)
+    >>> float(tau)
+    1.0
+    """
+    traj = _validate_trajectory_array(traj, min_timepoints=3)
+    time_arr = np.asarray(time, dtype=float)
+    if time_arr.ndim != 1 or time_arr.size != traj.shape[-2]:
+        raise ValueError("`time` must be a 1D array matching the time axis of `traj`.")
+    if not np.all(np.isfinite(time_arr)) or np.any(np.diff(time_arr) <= 0):
+        raise ValueError("`time` must be finite and strictly increasing.")
+
+    if window is None:
+        wmin, wmax = float(time_arr[0]), float(time_arr[-1])
+    else:
+        wmin, wmax = float(window[0]), float(window[1])
+        if wmax <= wmin:
+            raise ValueError("`window` must satisfy tmin < tmax.")
+
+    win_mask = (time_arr >= wmin - 1e-9) & (time_arr <= wmax + 1e-9)
+    t_win = time_arr[win_mask]
+    batch_shape = traj.shape[:-2]
+    n_dims = traj.shape[-1]
+    flat = traj.reshape(-1, traj.shape[-2], n_dims)
+    n_batch = flat.shape[0]
+
+    if t_win.size < 4:
+        raise ValueError("Hinge fit requires at least 4 samples inside `window`.")
+    if margin < 0 or not np.isfinite(margin):
+        raise ValueError("`margin` must be finite and non-negative.")
+    kmin, kmax = wmin + float(margin), wmax - float(margin)
+    if kmax < kmin - 1e-9:
+        raise ValueError("`margin` leaves no interior break-point range in `window`.")
+    if step is None:
+        raw_knots = t_win[(t_win >= kmin - 1e-9) & (t_win <= kmax + 1e-9)]
+    else:
+        if step <= 0 or not np.isfinite(step):
+            raise ValueError("`step` must be finite and > 0.")
+        n_knots = int(np.floor((kmax - kmin) / float(step) + 1e-9)) + 1
+        raw_knots = kmin + np.arange(n_knots, dtype=float) * float(step)
+        raw_knots = raw_knots[raw_knots <= kmax + 1e-9]
+
+    # Keep knots with at least two samples strictly before and after so
+    # the 3-column hinge design has full column rank.
+    knots = np.array(
+        [
+            tau
+            for tau in raw_knots
+            if np.sum(t_win < tau) >= 2 and np.sum(t_win > tau) >= 2
+        ],
+        dtype=float,
+    )
+    if knots.size == 0:
+        raise ValueError("No valid break points with at least 2 samples on each side.")
+
+    y_win = flat[:, win_mask, :]
+    finite_traj = np.all(np.isfinite(y_win), axis=(1, 2))
+    turn_time = np.full(n_batch, np.nan, dtype=float)
+    turn_angle = np.full(n_batch, np.nan, dtype=float)
+    r2 = np.full(n_batch, np.nan, dtype=float)
+    sse_min = np.full(n_batch, np.nan, dtype=float)
+    slope_before = np.full((n_batch, n_dims), np.nan, dtype=float)
+    slope_after = np.full((n_batch, n_dims), np.nan, dtype=float)
+
+    if np.any(finite_traj):
+        y_fin = y_win[finite_traj]
+        y_centered = y_fin - np.mean(y_fin, axis=1, keepdims=True)
+        ss_tot = np.sum(y_centered**2, axis=(1, 2))
+
+        qr_factors = []
+        sse_grid = np.empty((knots.size, y_fin.shape[0]), dtype=float)
+        ones = np.ones_like(t_win)
+        for k_idx, tau in enumerate(knots):
+            design = np.column_stack(
+                [ones, np.minimum(t_win - tau, 0.0), np.maximum(t_win - tau, 0.0)]
+            )
+            q_mat, r_mat = np.linalg.qr(design, mode="reduced")
+            qr_factors.append((q_mat, r_mat))
+            proj = np.einsum("tk,ntd->nkd", q_mat, y_centered)
+            sse_grid[k_idx] = np.maximum(ss_tot - np.sum(proj**2, axis=(1, 2)), 0.0)
+
+        best_idx = np.argmin(sse_grid, axis=0)
+        fin_positions = np.flatnonzero(finite_traj)
+        for local_i, batch_i in enumerate(fin_positions):
+            k_best = int(best_idx[local_i])
+            turn_time[batch_i] = knots[k_best]
+            sse_val = float(sse_grid[k_best, local_i])
+            sse_min[batch_i] = sse_val
+            if ss_tot[local_i] > np.finfo(float).eps:
+                r2[batch_i] = 1.0 - sse_val / float(ss_tot[local_i])
+            q_mat, r_mat = qr_factors[k_best]
+            coef = np.linalg.solve(r_mat, q_mat.T @ y_fin[local_i])
+            b1, b2 = coef[1], coef[2]
+            slope_before[batch_i] = b1
+            slope_after[batch_i] = b2
+            n1, n2 = float(np.linalg.norm(b1)), float(np.linalg.norm(b2))
+            if n1 > 0.0 and n2 > 0.0:
+                cos_ang = float(np.clip(np.dot(b1, b2) / (n1 * n2), -1.0, 1.0))
+                turn_angle[batch_i] = float(np.arccos(cos_ang))
+
+    return turn_time.reshape(batch_shape), {
+        "turn_angle": turn_angle.reshape(batch_shape),
+        "r2": r2.reshape(batch_shape),
+        "sse": sse_min.reshape(batch_shape),
+        "slope_before": slope_before.reshape(*batch_shape, n_dims),
+        "slope_after": slope_after.reshape(*batch_shape, n_dims),
+    }
