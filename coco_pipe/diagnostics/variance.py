@@ -13,6 +13,7 @@ from coco_pipe.decoding.configs import (
     MLPClassifierConfig,
 )
 from coco_pipe.io import DataContainer
+from coco_pipe.utils import _sample_variance_and_participation_ratio
 
 
 def _arrays(features, subject, label):
@@ -77,26 +78,13 @@ def _compute_total_sample_variance_and_participation_ratio(
 ) -> dict[str, float]:
     """Return total sample variance and the covariance participation ratio.
 
-    The covariance eigenvalues are obtained from the singular values of the
-    centered feature matrix without materializing the covariance matrix.
-    The participation ratio is
-    ``sum(eigenvalues) ** 2 / sum(eigenvalues ** 2)`` and its fraction uses
-    ``min(n_observations - 1, n_features)`` as the maximum possible rank.
-    A numerically zero variance spectrum has participation ratio zero.
+    Delegates the full-spectrum calculation to
+    :func:`coco_pipe.utils._sample_variance_and_participation_ratio` and
+    normalizes the participation ratio by
+    ``min(n_observations - 1, n_features)``.
     """
-    centered_features = x - x.mean(axis=0)
-    sample_degrees_of_freedom = len(x) - 1
-    singular_values = np.linalg.svd(centered_features, compute_uv=False)
-    sample_covariance_eigenvalues = (
-        np.square(singular_values) / sample_degrees_of_freedom
-    )
-    total_sample_variance = float(sample_covariance_eigenvalues.sum())
-    sum_squared_eigenvalues = float(np.square(sample_covariance_eigenvalues).sum())
-    numerically_zero_variance = sum_squared_eigenvalues <= np.finfo(float).eps
-    participation_ratio = (
-        0.0
-        if numerically_zero_variance
-        else total_sample_variance**2 / sum_squared_eigenvalues
+    total_sample_variance, participation_ratio = (
+        _sample_variance_and_participation_ratio(x)
     )
     maximum_possible_rank = max(min(len(x) - 1, x.shape[1]), 1)
     return {

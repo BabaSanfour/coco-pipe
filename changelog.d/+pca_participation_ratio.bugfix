@@ -1,0 +1,1 @@
+``PCAReducer.participation_ratio_`` now computes the exact full-spectrum participation ratio from the centered Gram matrix regardless of ``n_components``, instead of truncating the sum to the retained components.
