@@ -250,6 +250,18 @@ dropouts included, and the attention dropout that torch's
 ``MultiheadAttention`` (CBraMod, LUNA) keeps as a number. Stochastic depth is
 left as it is. REVE has no dropout and refuses it.
 
+On CUDA, ``TrainerConfig(precision=...)`` selects the numeric precision
+(``"fp32"``, ``"tf32"``, or ``"bf16"``; default ``"fp32"``), scoped to each
+training and inference pass and restoring modified CUDA flags on exit:
+``"fp32"`` disables CUDA matmul TF32 while leaving ``cudnn.allow_tf32``
+untouched at PyTorch's default, ``"tf32"`` enables TF32 matmuls and cuDNN
+operations, and ``"bf16"`` runs forward passes under ``bfloat16`` autocast
+(with TF32 for residual float32 operations) while keeping losses and the
+optimizer in ``fp32``. ``precision`` applies only on CUDA (CPU and MPS are
+unaffected); pre-Ampere CUDA GPUs emulate ``bfloat16`` slowly rather than
+raising an error. Because PyTorch's TF32 flags are process-wide CUDA state,
+concurrent training threads in the same process should not mix precision modes.
+
 With ``ExperimentConfig(keep_test_embeddings=True)``, each outer fold keeps the
 embeddings of its test windows, from its fine-tuned weights
 (``FoundationClassifier.transform``), with its predictions;
