@@ -253,18 +253,13 @@ def _write_parquet(df: pd.DataFrame, path: Path) -> None:
         _sanitize_parquet_frame(df).to_parquet(tmp, index=False)
 
 
-def _read_run_summary(output_root: Path) -> dict[str, Any]:
-    """Read ``runs/run_summary.json`` if present."""
+def _read_fit_meta(output_root: Path) -> dict[str, Any]:
+    """Read per-fit metadata stored in ``runs/run_summary.json``."""
     path = output_root / RUNS_DIRNAME / RUN_SUMMARY_FILENAME
     if not path.is_file():
         return {}
     loaded = read_json(path)
-    return dict(loaded) if isinstance(loaded, Mapping) else {}
-
-
-def _read_fit_meta(output_root: Path) -> dict[str, Any]:
-    """Read per-fit metadata stored in ``runs/run_summary.json``."""
-    meta = _read_run_summary(output_root).get("fit_meta")
+    meta = loaded.get("fit_meta") if isinstance(loaded, Mapping) else None
     return dict(meta) if isinstance(meta, Mapping) else {}
 
 
@@ -328,7 +323,7 @@ def _merge_fit_parts(
     *,
     merge_fits: set[str],
     replace_fits: set[str],
-) -> tuple[dict[str, Any] | None, list[Path]]:
+) -> tuple[dict[str, Any], list[Path]]:
     """Merge per-fit bundles into Parquet tables; return ``(fit_meta, part_paths)``.
 
     Merged part files are returned rather than deleted here so callers can
@@ -347,7 +342,7 @@ def _merge_fit_parts(
             part_paths.append(path)
 
     if not loaded_parts and not replace_fits:
-        return None, []
+        return _read_fit_meta(output_root), []
 
     drop = replace_fits | set(loaded_parts)
     for key, filename in _TABLE_FILENAMES.items():
@@ -717,8 +712,7 @@ def write_run_summary(
     Status is ``SUCCESS`` when a primary result succeeded and nothing failed,
     ``PARTIAL`` when there is any success, else ``FAILED`` — matching the
     dim-reduction run-status contract. Without ``primary_mask`` every
-    successful unit counts as primary. Existing ``fit_meta`` and ``skipped``
-    entries are preserved when their parameters are omitted (``None``).
+    successful unit counts as primary.
     """
     output_root = Path(output_root)
     frame = pd.DataFrame(list(records))
@@ -748,26 +742,10 @@ def write_run_summary(
         "report_path": str(report_path) if report_path is not None else None,
         **(run_metadata or {}),
     }
-    prior = (
-        _read_run_summary(output_root) if fit_meta is None or skipped is None else {}
-    )
-    if fit_meta is None:
-        prior_meta = prior.get("fit_meta")
-        resolved_meta = dict(prior_meta) if isinstance(prior_meta, Mapping) else {}
-    else:
-        resolved_meta = dict(fit_meta)
-    if resolved_meta:
-        payload["fit_meta"] = resolved_meta
-
-    if skipped is None:
-        prior_skipped = prior.get("skipped")
-        resolved_skipped = (
-            list(prior_skipped) if isinstance(prior_skipped, list) else []
-        )
-    else:
-        resolved_skipped = make_serializable(list(skipped))
-    if resolved_skipped:
-        payload["skipped"] = resolved_skipped
+    if fit_meta:
+        payload["fit_meta"] = dict(fit_meta)
+    if skipped:
+        payload["skipped"] = make_serializable(list(skipped))
 
     write_json(output_root / RUNS_DIRNAME / RUN_SUMMARY_FILENAME, payload, indent=2)
     write_run_status(output_root, status)

@@ -750,14 +750,13 @@ def collect_mode_results(
         for column in context_columns
         if column in successful and successful[column].notna().any()
     ]
+    if isinstance(sweep, Mapping) and "source_run" not in context:
+        context.append("source_run")
     if not context:
         return None
     results: dict[tuple[Any, ...], Any] = {}
     contexts: dict[tuple[Any, ...], dict[str, Any]] = {}
-    key_cols = [*context, "fit"]
-    if isinstance(sweep, Mapping):
-        key_cols.append("source_run")
-    unique = successful[key_cols].drop_duplicates()
+    unique = successful[[*context, "fit"]].drop_duplicates()
     for row in unique.to_dict("records"):
         row_sweep = _resolve_sweep(sweep, row.get("source_run"))
         if row_sweep is None:
