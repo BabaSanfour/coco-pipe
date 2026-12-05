@@ -115,8 +115,9 @@ class PCAReducer(BaseReducer):
 
     Parameters
     ----------
-    n_components : int, default=2
-        Number of principal components to keep.
+    n_components : int or None, default=2
+        Number of principal components to keep. ``None`` keeps all
+        ``min(n_samples, n_features)`` components.
     **kwargs : dict
         Additional keyword arguments forwarded to
         `sklearn.decomposition.PCA` after signature filtering. Common options
@@ -160,6 +161,8 @@ class PCAReducer(BaseReducer):
     (100, 3)
     """
 
+    _ALLOWS_NONE_COMPONENTS = True
+
     @property
     def capabilities(self) -> dict:
         """
@@ -180,14 +183,15 @@ class PCAReducer(BaseReducer):
             nested_components=True,
         )
 
-    def __init__(self, n_components: int = 2, **kwargs):
+    def __init__(self, n_components: int | None = 2, **kwargs):
         """
         Initialize the PCA reducer.
 
         Parameters
         ----------
-        n_components : int, default=2
-            Number of principal components to keep.
+        n_components : int or None, default=2
+            Number of principal components to keep. ``None`` keeps all
+            components.
         **kwargs : dict
             Additional keyword arguments forwarded to `PCA` after filtering.
         """

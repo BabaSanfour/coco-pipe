@@ -1,0 +1,1 @@
+``PCAReducer`` and ``DimReduction("PCA", n_components=None)`` now accept ``n_components=None`` to retain all ``min(n_samples, n_features)`` components; reducers that require an explicit integer dimensionality raise ``ValueError``.

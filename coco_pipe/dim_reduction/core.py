@@ -38,8 +38,10 @@ class DimReduction:
         Canonical public reducer name or a typed configuration object.
         Method names are exact and must match the registry, for example
         ``"PCA"``, ``"Isomap"``, ``"Pacmap"``, or ``"TopologicalAE"``.
-    n_components : int, default=2
-        Target dimensionality when ``method`` is a string.
+    n_components : int or None, default=2
+        Target dimensionality when ``method`` is a string. ``None`` keeps all
+        components and is supported only for ``method="PCA"``; other methods
+        raise ``ValueError``.
     params : dict, optional
         Additional reducer keyword arguments merged into the constructor
         arguments when ``method`` is a string.
@@ -103,7 +105,7 @@ class DimReduction:
     def __init__(
         self,
         method: Union[str, "BaseReducerConfig"],
-        n_components: int = 2,
+        n_components: int | None = 2,
         params: dict[str, Any] | None = None,
         **kwargs,
     ):
@@ -115,8 +117,10 @@ class DimReduction:
         method : str or BaseReducerConfig
             Exact canonical reducer name or a typed dim-reduction
             configuration.
-        n_components : int, default=2
-            Target dimensionality when ``method`` is a string.
+        n_components : int or None, default=2
+            Target dimensionality when ``method`` is a string. ``None`` keeps
+            all components and is supported only for ``method="PCA"``; other
+            methods raise ``ValueError``.
         params : dict, optional
             Reducer keyword arguments merged before ``**kwargs`` when
             ``method`` is a string.
