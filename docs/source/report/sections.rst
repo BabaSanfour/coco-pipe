@@ -230,6 +230,20 @@ accessor returns ``None`` or raises, the section is logged and
 skipped, but the rest of the report still renders. This means you can
 pass a partial result without preflighting.
 
+4.3 Sweep detail level
+~~~~~~~~~~~~~~~~~~~~~~
+
+For classical decoding sweeps built with
+:func:`~coco_pipe.report.decoding_sweep.make_decoding_report` (or
+:func:`~coco_pipe.report.from_decoding_sweep`), ``detail="full"`` (default)
+renders every mode comparison figure and per-result diagnostic tab.
+Pass ``detail="summary"`` for a compact report that keeps the scientific
+overview, primary leaderboard with its model comparison figure, per-mode result
+tables, and skipped/failed units while omitting per-result diagnostic tabs,
+mode comparison figures, and hyperparameter tuning diagnostics (pass
+``drop_details=False`` to :func:`~coco_pipe.report.qc.build_qc_section` to omit
+per-row QC conditional-drop tables).
+
 ---
 
 5. Loading from a Saved Result

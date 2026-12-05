@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -1899,7 +1899,8 @@ def build_classical_mode_elements(
     section_builders: Mapping[str, Callable[..., Any]] | None = None,
 ) -> list[Any]:
     """Build the per-mode result table plus its taxonomy comparison element."""
-    section_builders = section_builders or DEFAULT_CLASSICAL_SECTION_BUILDERS
+    if section_builders is None:
+        section_builders = DEFAULT_CLASSICAL_SECTION_BUILDERS
     if "selection_mode" in mode_frame:
         mode_frame = mode_frame.assign(
             _is_not_baseline=(
@@ -1994,7 +1995,8 @@ def build_classical_taxonomy_sections(
     """
     if "analysis_mode" not in frame.columns:
         return
-    section_builders = section_builders or DEFAULT_CLASSICAL_SECTION_BUILDERS
+    if section_builders is None:
+        section_builders = DEFAULT_CLASSICAL_SECTION_BUILDERS
     titles = mode_titles or CLASSICAL_MODE_TITLES
     analysis_plan = [((mode,), title) for mode, title in titles.items()]
     if scope_order is None:
@@ -2384,6 +2386,7 @@ def make_decoding_report(
     section_builders: Mapping[str, Callable[..., Any]] | None = None,
     scope_order: Sequence[str] | None = None,
     include_hp_tuning: bool = True,
+    detail: Literal["full", "summary"] = "full",
     frame: pd.DataFrame | None = None,
     scope_from: str | None = None,
     default_scope: str | None = "all",
@@ -2400,18 +2403,29 @@ def make_decoding_report(
     body. ``records`` are the per-unit classical decoding rows. Pass *scope_order*,
     *section_builders* or a custom *body* to override the study-specific layout;
     everything else falls back to the generic classical defaults.
+
+    Pass ``detail="summary"`` for a compact report that keeps the scientific
+    overview, the primary leaderboard with its model comparison figure, per-mode
+    result tables, and skipped/failed units while omitting per-result diagnostic
+    tabs, mode comparison figures, and hyperparameter tuning diagnostics. Raises
+    ``ValueError`` for unknown ``detail`` values.
     """
+    if detail not in {"full", "summary"}:
+        raise ValueError(f"detail must be 'full' or 'summary', got {detail!r}.")
+    summary = detail == "summary"
+    body_sweep = None if summary else sweep
+    body_builders = {} if summary else section_builders
     domain_body = body or partial(
         build_classical_taxonomy_sections,
-        sweep=sweep,
+        sweep=body_sweep,
         feature_metadata=feature_metadata,
-        section_builders=section_builders,
+        section_builders=body_builders,
         scope_order=scope_order,
     )
 
     def _body(report: Report, body_frame: pd.DataFrame) -> None:
         domain_body(report, body_frame)
-        if include_hp_tuning:
+        if include_hp_tuning and not summary:
             tuning = hp_tuning_section(
                 body_frame, sweep=sweep, feature_metadata=feature_metadata
             )

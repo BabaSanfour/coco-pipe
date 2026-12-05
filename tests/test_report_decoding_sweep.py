@@ -508,6 +508,20 @@ def test_make_decoding_report_flags_missing_configured_scope(tmp_path):
     assert "The full analysis is missing or incomplete." in report.render()
 
 
+def test_make_decoding_report_summary_detail(tmp_path):
+    rows, sweep = _classical_sweep(tmp_path)
+    html = make_decoding_report(
+        rows,
+        sweep=sweep,
+        scope_order=["EO"],
+        detail="summary",
+        asset_urls={"plotly": "", "tailwind": "", "pako": ""},
+    ).render()
+    assert "Primary Leaderboard" in html
+    assert "Full Analysis: All Sensors x All Features" in html
+    assert "Show result diagnostics" not in html
+
+
 def test_build_classical_taxonomy_sections_needs_analysis_mode():
     report = Report(title="x", asset_urls={"plotly": "", "tailwind": "", "pako": ""})
     build_classical_taxonomy_sections(report, pd.DataFrame([{"scope": "EO"}]))
