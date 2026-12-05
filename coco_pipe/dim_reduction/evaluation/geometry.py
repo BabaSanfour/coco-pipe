@@ -9,6 +9,8 @@ Functions
 ---------
 moving_average
     Smooth a one-dimensional timecourse with a valid-mode moving average.
+smooth_trajectory
+    Smooth trajectories along time with a zero-phase Gaussian kernel.
 trajectory_acceleration
     Compute instantaneous acceleration magnitude from second-order derivatives.
 trajectory_jerk
@@ -45,9 +47,11 @@ from __future__ import annotations
 import itertools
 
 import numpy as np
+from scipy.ndimage import gaussian_filter1d
 
 __all__ = [
     "moving_average",
+    "smooth_trajectory",
     "trajectory_acceleration",
     "trajectory_auc_speed",
     "trajectory_cohesion",
@@ -1083,3 +1087,84 @@ def trajectory_auc_speed(
         raise ValueError("`dt` must be > 0.")
     speed = step_dist / dt
     return np.trapezoid(speed, dx=dt, axis=-1)
+
+
+def smooth_trajectory(
+    traj: np.ndarray,
+    sigma: float,
+    *,
+    time: np.ndarray | None = None,
+    dt: float = 1.0,
+) -> np.ndarray:
+    """
+    Smooth trajectories along time with a zero-phase Gaussian kernel.
+
+    Applies :func:`scipy.ndimage.gaussian_filter1d` along axis ``-2`` with
+    ``mode="nearest"``, preserving the input trajectory length.
+
+    Parameters
+    ----------
+    traj : np.ndarray of shape (..., n_times, n_dims)
+        Trajectory array with time on axis ``-2`` and coordinates on axis ``-1``.
+    sigma : float
+        Gaussian standard deviation in the units of ``time`` (or ``dt`` when
+        ``time`` is omitted). ``0`` returns a copy of ``traj``.
+    time : np.ndarray of shape (n_times,), optional
+        Uniformly spaced, strictly increasing timestamps with at least two time
+        points, used to convert ``sigma`` to samples.
+    dt : float, default=1.0
+        Uniform positive time step used when ``time`` is omitted.
+
+    Returns
+    -------
+    np.ndarray of shape (..., n_times, n_dims)
+        Smoothed trajectory array.
+
+    Raises
+    ------
+    ValueError
+        If ``traj`` has fewer than two dimensions, ``sigma`` is negative or
+        non-finite, ``time`` does not match the time axis or is not uniformly
+        spaced with at least two points, or ``dt`` is non-positive or
+        non-finite.
+
+    Notes
+    -----
+    A NaN sample spreads across neighboring time points within the truncated
+    Gaussian kernel support (``int(4.0 * sigma / dt + 0.5)`` samples on each
+    side, matching ``lw = int(truncate * sd + 0.5)`` with default
+    ``truncate=4.0`` in :func:`scipy.ndimage.gaussian_filter1d`), leaving time
+    points outside that reach finite.
+
+    See Also
+    --------
+    moving_average : One-dimensional valid-mode boxcar smoother.
+    trajectory_speed : First-order trajectory dynamics.
+    trajectory_curvature : Geometric bending of a trajectory.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> times = np.linspace(0.0, 1.0, 101)
+    >>> traj = np.stack([np.sin(2 * np.pi * times), np.cos(2 * np.pi * times)], axis=1)
+    >>> smooth_trajectory(traj, sigma=0.05, time=times).shape
+    (101, 2)
+    """
+    traj = _validate_trajectory_array(traj, min_timepoints=1)
+    if sigma < 0 or not np.isfinite(sigma):
+        raise ValueError("`sigma` must be finite and non-negative.")
+    if time is not None:
+        time_arr = np.asarray(time, dtype=float)
+        if time_arr.ndim != 1 or time_arr.size != traj.shape[-2]:
+            raise ValueError(
+                "`time` must be a 1D array matching the time axis of `traj`."
+            )
+        step = _uniform_time_step(time_arr)
+    else:
+        if dt <= 0 or not np.isfinite(dt):
+            raise ValueError("`dt` must be finite and > 0.")
+        step = float(dt)
+    if sigma == 0.0:
+        return traj.copy()
+    sigma_samples = float(sigma) / step
+    return gaussian_filter1d(traj, sigma=sigma_samples, axis=-2, mode="nearest")

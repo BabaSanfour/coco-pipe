@@ -21,6 +21,7 @@ from .config import DEFAULT_EVAL_GROUP_COL, METHODS, parse_eval_specs
 from .core import DimReduction
 from .evaluation.geometry import (
     moving_average,
+    smooth_trajectory,
     trajectory_acceleration,
     trajectory_auc_speed,
     trajectory_cohesion,
@@ -154,6 +155,7 @@ __all__ = [
     "save_fit_artifact",
     "shepard_diagram_data",
     "slice_fit_artifact",
+    "smooth_trajectory",
     "supports_nested_components",
     "trajectory_acceleration",
     "trajectory_auc_speed",

@@ -1518,3 +1518,74 @@ def test_mahalanobis_separation_matches_per_time_reference_with_nan():
     np.testing.assert_allclose(
         got[~np.isnan(got)], expected[~np.isnan(expected)], rtol=1e-11, atol=1e-11
     )
+
+
+def test_smooth_trajectory_matches_gaussian_filter1d_at_sigma_over_dt():
+    from scipy.ndimage import gaussian_filter1d
+
+    from coco_pipe.dim_reduction import smooth_trajectory
+
+    dt = 0.02
+    times = np.arange(80, dtype=float) * dt
+    rng = np.random.default_rng(1)
+    traj = rng.normal(size=(3, times.size, 2))
+    sigma = 0.06  # 3.0 samples
+
+    expected = gaussian_filter1d(traj, sigma=sigma / dt, axis=-2, mode="nearest")
+    np.testing.assert_allclose(
+        smooth_trajectory(traj, sigma=sigma, time=times),
+        expected,
+        rtol=1e-12,
+        atol=1e-12,
+    )
+    np.testing.assert_allclose(
+        smooth_trajectory(traj, sigma=sigma, dt=dt), expected, rtol=1e-12, atol=1e-12
+    )
+    np.testing.assert_array_equal(smooth_trajectory(traj, sigma=0.0, time=times), traj)
+
+
+def test_smooth_trajectory_is_zero_phase_on_symmetric_pulse():
+    from coco_pipe.dim_reduction import smooth_trajectory
+
+    times = np.linspace(-2.0, 2.0, 201)  # dt = 0.02
+    pulse = np.exp(-0.5 * (times / 0.25) ** 2)
+    traj = np.stack([pulse, -pulse], axis=-1)[None]
+
+    sm = smooth_trajectory(traj, sigma=0.06, time=times)
+    assert times[int(np.argmax(sm[0, :, 0]))] == pytest.approx(0.0, abs=1e-12)
+    assert times[int(np.argmin(sm[0, :, 1]))] == pytest.approx(0.0, abs=1e-12)
+
+
+@pytest.mark.parametrize(("sigma_samples", "expected_radius"), [(2.0, 8), (2.2, 9)])
+def test_smooth_trajectory_nan_spreads_only_within_kernel_reach(
+    sigma_samples, expected_radius
+):
+    from coco_pipe.dim_reduction import smooth_trajectory
+
+    dt = 0.02
+    times = np.arange(100, dtype=float) * dt
+    traj = np.ones((2, times.size, 2), dtype=float)
+    gap_idx = 50
+    # Default truncate=4.0 gives half-width int(4.0 * sigma / dt + 0.5)
+    traj[1, gap_idx, 0] = np.nan
+
+    sm = smooth_trajectory(traj, sigma=sigma_samples * dt, time=times)
+    assert np.all(np.isfinite(sm[0]))
+    assert np.all(np.isfinite(sm[1, :, 1]))
+    expected_nan_idx = np.arange(
+        gap_idx - expected_radius, gap_idx + expected_radius + 1
+    )
+    np.testing.assert_array_equal(
+        np.flatnonzero(np.isnan(sm[1, :, 0])), expected_nan_idx
+    )
+
+
+def test_smooth_trajectory_rejects_invalid_time_or_sigma():
+    from coco_pipe.dim_reduction import smooth_trajectory
+
+    with pytest.raises(ValueError, match="at least two time points"):
+        smooth_trajectory(np.ones((1, 2)), sigma=0.1, time=np.array([0.0]))
+    with pytest.raises(ValueError, match="non-negative"):
+        smooth_trajectory(np.ones((5, 2)), sigma=-0.1, dt=0.1)
+    with pytest.raises(ValueError, match="`dt` must be finite and > 0"):
+        smooth_trajectory(np.ones((5, 2)), sigma=0.1, dt=0.0)

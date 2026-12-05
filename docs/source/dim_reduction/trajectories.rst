@@ -71,17 +71,21 @@ per-trajectory values. They live in
      - Mean within-trajectory pairwise distance.
    * - ``trajectory_auc_speed``
      - Time-integrated speed.
+   * - ``smooth_trajectory``
+     - Zero-phase Gaussian smoothing along the time axis (``sigma`` in time units).
 
 .. code-block:: python
 
    from coco_pipe.dim_reduction import (
+       smooth_trajectory,
        trajectory_speed,
        trajectory_curvature,
        trajectory_separation,
    )
 
-   speeds = trajectory_speed(traj, dt=1.0)
-   curvatures = trajectory_curvature(traj, method="cosine")
+   smoothed = smooth_trajectory(traj, sigma=0.05, time=times)
+   speeds = trajectory_speed(smoothed, time=times)
+   curvatures = trajectory_curvature(smoothed, method="cosine")
 
 When invoked through the manager, the evaluator returns scalar summaries
 (``trajectory_speed_mean``, ``trajectory_speed_peak``, etc.) and caches the
