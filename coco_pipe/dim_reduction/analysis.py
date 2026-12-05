@@ -574,10 +574,10 @@ def match_components(
     """
     Match reference component loadings one-to-one against candidate components.
 
-    Solves the linear sum assignment problem
-    (:func:`scipy.optimize.linear_sum_assignment`) to maximize the sum of
-    absolute cosine similarities between the first ``n_reference`` rows of
-    ``reference`` and all rows of ``candidate``.
+    Solves the linear sum assignment problem [1]_ via the rectangular 2D
+    assignment algorithm in :func:`scipy.optimize.linear_sum_assignment` [2]_
+    to maximize the sum of absolute cosine similarities between the first
+    ``n_reference`` rows of ``reference`` and all rows of ``candidate``.
 
     Parameters
     ----------

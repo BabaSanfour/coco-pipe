@@ -1185,8 +1185,8 @@ def trajectory_turn_time(
     Estimate trajectory turn-time latency by two-segment piecewise-linear regression.
 
     Fits a continuous two-segment linear model joined at a single unknown break
-    point ``tau``, searching candidate knots on a grid to minimize the total
-    residual sum of squares across all trajectory coordinates.
+    point ``tau`` [1]_, searching candidate knots on a grid to minimize the
+    total residual sum of squares across all trajectory coordinates [2]_.
 
     Parameters
     ----------
