@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 
 from coco_pipe.decoding import ExperimentResult, stamp_primary_metric
+from coco_pipe.io.quality import QCResult, SubjectDropRecord
 from coco_pipe.report.core import Report, Section
 from coco_pipe.report.decoding_sweep import (
     add_paired_prediction_tests,
@@ -25,6 +26,7 @@ from coco_pipe.report.decoding_sweep import (
     summary_collection,
 )
 from coco_pipe.report.elements import InteractiveTableElement
+from coco_pipe.report.qc import build_qc_section
 from coco_pipe.report.tables import make_cv_signature, signature_compatibility
 from tests.fixtures.synthetic_result import (
     make_synthetic_result,
@@ -506,6 +508,128 @@ def test_make_decoding_report_flags_missing_configured_scope(tmp_path):
         asset_urls={"plotly": "", "tailwind": "", "pako": ""},
     )
     assert "The full analysis is missing or incomplete." in report.render()
+
+
+def test_make_decoding_report_summary_detail(tmp_path):
+    fit_specs = [
+        ("flat", "baseline", "all_features", "model_1", 0.72),
+        ("flat", "sfs", "all_features", "model_1", 0.70),
+        ("sensor", "baseline", "Fz", "model_1", 0.66),
+        ("sensor", "baseline", "Cz", "model_1", 0.64),
+        ("descriptor", "baseline", "alpha", "model_1", 0.61),
+    ]
+    rows = []
+    fit_results = {}
+    for mode, selection, unit, model, score in fit_specs:
+        fit_id = f"EO/{mode}/{selection}/{unit}"
+        fit_results[fit_id] = make_synthetic_result(n_models=2, n_times=1)
+        rows.append(
+            {
+                "status": "success",
+                "scope": "EO",
+                "target": "adhd",
+                "analysis_mode": mode,
+                "selection_mode": selection,
+                "unit_name": unit,
+                "model": model,
+                "balanced_accuracy_mean": score,
+                "p_value": 0.01,
+                "p_value_fdr": 0.02,
+                "significant_fdr": True,
+                "fit": fit_id,
+            }
+        )
+    rows.append(
+        {
+            "status": "failed",
+            "scope": "EO",
+            "target": "adhd",
+            "analysis_mode": "sensor",
+            "selection_mode": "baseline",
+            "unit_name": "Pz",
+            "model": "model_1",
+            "balanced_accuracy_mean": float("nan"),
+            "reason": "insufficient samples",
+        }
+    )
+    sweep = make_synthetic_sweep(tmp_path, fit_results, rows)
+    qc_section = build_qc_section(
+        QCResult(
+            n_obs_in=10,
+            n_obs_out=8,
+            per_family_dropped={
+                "band": [
+                    SubjectDropRecord(
+                        subject_id="sub-01", outlier_fraction=0.8, n_outlier_features=4
+                    )
+                ]
+            },
+            subject_outlier_burden=pd.DataFrame({"outlier_fraction": [0.1, 0.2, 0.8]}),
+            family_qc=pd.DataFrame({"family": ["band"], "status": ["pass"]}),
+        )
+    )
+    qc_titles_before = [getattr(child, "title", None) for child in qc_section.children]
+    assets = {"plotly": "", "tailwind": "", "pako": ""}
+
+    summary_html = make_decoding_report(
+        rows,
+        sweep=sweep,
+        scope_order=["EO"],
+        pre_sections=[qc_section],
+        detail="summary",
+        asset_urls=assets,
+    ).render()
+
+    assert [getattr(child, "title", None) for child in qc_section.children] == (
+        qc_titles_before
+    )
+    for expected in (
+        "Scientific Overview",
+        "QC Funnel Summary",
+        "Per-Group Retention",
+        "Family-Level Quality Summary",
+        "Mean per-epoch outlier burden",
+        "Primary Leaderboard",
+        "Primary Leaderboard: score comparison",
+        "Flat baseline leaderboard",
+        "Full Analysis: All Sensors x All Features",
+        "Sensor-wise Analyses",
+        "Single Descriptor (all stats): All Sensors",
+        "Skipped and Failed Units",
+    ):
+        assert expected in summary_html
+    for omitted in (
+        "Show result diagnostics",
+        "Show top selected-feature diagnostics",
+        "ROC Curve",
+        "Confusion Matrix",
+        "Comparison Data",
+        "Conditional Drops",
+        "Hyperparameter Tuning",
+    ):
+        assert omitted not in summary_html
+
+    full_html = make_decoding_report(
+        rows,
+        sweep=sweep,
+        scope_order=["EO"],
+        pre_sections=[qc_section],
+        detail="full",
+        asset_urls=assets,
+    ).render()
+    for present_in_full in (
+        "Show result diagnostics",
+        "ROC Curve",
+        "Confusion Matrix",
+        "Comparison Data",
+        "Conditional Drops",
+        "Hyperparameter Tuning",
+    ):
+        assert present_in_full in full_html
+    assert len(summary_html) < len(full_html)
+
+    with pytest.raises(ValueError, match="detail"):
+        make_decoding_report(rows, detail="invalid")
 
 
 def test_build_classical_taxonomy_sections_needs_analysis_mode():

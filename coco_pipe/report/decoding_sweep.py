@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from copy import copy
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -52,6 +53,7 @@ from .elements import (
     AccordionElement,
     CalloutElement,
     ColumnsElement,
+    ContainerElement,
     ImageElement,
     InteractiveTableElement,
     StatCardElement,
@@ -1899,7 +1901,8 @@ def build_classical_mode_elements(
     section_builders: Mapping[str, Callable[..., Any]] | None = None,
 ) -> list[Any]:
     """Build the per-mode result table plus its taxonomy comparison element."""
-    section_builders = section_builders or DEFAULT_CLASSICAL_SECTION_BUILDERS
+    if section_builders is None:
+        section_builders = DEFAULT_CLASSICAL_SECTION_BUILDERS
     if "selection_mode" in mode_frame:
         mode_frame = mode_frame.assign(
             _is_not_baseline=(
@@ -1994,7 +1997,8 @@ def build_classical_taxonomy_sections(
     """
     if "analysis_mode" not in frame.columns:
         return
-    section_builders = section_builders or DEFAULT_CLASSICAL_SECTION_BUILDERS
+    if section_builders is None:
+        section_builders = DEFAULT_CLASSICAL_SECTION_BUILDERS
     titles = mode_titles or CLASSICAL_MODE_TITLES
     analysis_plan = [((mode,), title) for mode, title in titles.items()]
     if scope_order is None:
@@ -2370,6 +2374,33 @@ _CLASSICAL_LEADERBOARDS = (
 )
 
 
+def _is_conditional_drops(element: Any) -> bool:
+    return isinstance(element, (TableElement, InteractiveTableElement)) and str(
+        getattr(element, "title", "")
+    ).startswith("Conditional Drops")
+
+
+def _without_conditional_drops(element: Any) -> Any:
+    if isinstance(element, TabsElement):
+        copied = copy(element)
+        copied.tabs = {
+            label: _without_conditional_drops(child)
+            for label, child in element.tabs.items()
+            if not _is_conditional_drops(child)
+        }
+        copied.children = list(copied.tabs.values())
+        return copied
+    if isinstance(element, ContainerElement):
+        copied = copy(element)
+        copied.children = [
+            _without_conditional_drops(child)
+            for child in element.children
+            if not _is_conditional_drops(child)
+        ]
+        return copied
+    return element
+
+
 def make_decoding_report(
     records: Iterable[Mapping[str, Any]],
     *,
@@ -2384,6 +2415,7 @@ def make_decoding_report(
     section_builders: Mapping[str, Callable[..., Any]] | None = None,
     scope_order: Sequence[str] | None = None,
     include_hp_tuning: bool = True,
+    detail: Literal["full", "summary"] = "full",
     frame: pd.DataFrame | None = None,
     scope_from: str | None = None,
     default_scope: str | None = "all",
@@ -2400,18 +2432,39 @@ def make_decoding_report(
     body. ``records`` are the per-unit classical decoding rows. Pass *scope_order*,
     *section_builders* or a custom *body* to override the study-specific layout;
     everything else falls back to the generic classical defaults.
+
+    Pass ``detail="summary"`` for a compact report that keeps the scientific
+    overview, QC funnel/retention/family summaries and outlier-burden plots, the
+    primary leaderboard with its model comparison figure, per-mode result tables,
+    and skipped/failed units while omitting per-result diagnostic tabs, mode
+    comparison figures, and per-row QC conditional-drop tables. Raises
+    ``ValueError`` for unknown ``detail`` values.
     """
+    if detail not in {"full", "summary"}:
+        raise ValueError(f"detail must be 'full' or 'summary', got {detail!r}.")
+    summary = detail == "summary"
+    body_sweep = None if summary else sweep
+    body_builders = {} if summary else section_builders
+    body_pre_sections = (
+        tuple(
+            _without_conditional_drops(section)
+            for section in pre_sections
+            if section is not None
+        )
+        if summary
+        else pre_sections
+    )
     domain_body = body or partial(
         build_classical_taxonomy_sections,
-        sweep=sweep,
+        sweep=body_sweep,
         feature_metadata=feature_metadata,
-        section_builders=section_builders,
+        section_builders=body_builders,
         scope_order=scope_order,
     )
 
     def _body(report: Report, body_frame: pd.DataFrame) -> None:
         domain_body(report, body_frame)
-        if include_hp_tuning:
+        if include_hp_tuning and not summary:
             tuning = hp_tuning_section(
                 body_frame, sweep=sweep, feature_metadata=feature_metadata
             )
@@ -2426,7 +2479,7 @@ def make_decoding_report(
         dataset_name=dataset_name,
         strategy_note=strategy_note or _CLASSICAL_STRATEGY_NOTE,
         leaderboards=_CLASSICAL_LEADERBOARDS if leaderboards is None else leaderboards,
-        pre_sections=pre_sections,
+        pre_sections=body_pre_sections,
         body=_body,
         scope_from=scope_from,
         default_scope=default_scope,
