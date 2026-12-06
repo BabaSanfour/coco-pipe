@@ -723,7 +723,7 @@ class FoundationEmbeddingExtractor:
             ),
             "software": {
                 pkg: get_package_version_with_commit(pkg)
-                for pkg in ("coco-pipe", "braindecode", "torch", "transformers")
+                for pkg in ("coco-pipe", "braindecode", "torch")
             },
         }
         if tokens is not None:

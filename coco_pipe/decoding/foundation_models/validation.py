@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
+import os
+import shutil
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -56,6 +59,33 @@ REAL_MODEL_KEYS = (
 DEGENERATE_SPREAD = 1e-4
 
 
+def _free_torch_memory() -> None:
+    """Reclaim Python and CUDA memory between heavy checkpoint runs."""
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except ImportError:
+        pass
+
+
+def _evict_ci_hf_cache(repo_id: str | None) -> None:
+    """Drop a model's Hugging Face cache entry on CI runners to bound disk use."""
+    if not os.environ.get("CI") or not repo_id:
+        return
+    try:
+        from huggingface_hub import constants
+    except ImportError:
+        return
+    repo_dir = Path(constants.HF_HUB_CACHE) / f"models--{repo_id.replace('/', '--')}"
+    shutil.rmtree(repo_dir, ignore_errors=True)
+    xet_cache = getattr(constants, "HF_XET_CACHE", None)
+    if xet_cache:
+        shutil.rmtree(xet_cache, ignore_errors=True)
+
+
 def _random_walk_windows(n_chans: int, n_times: int, n_windows: int = 8) -> np.ndarray:
     """Return EEG-like windows of about 12 µV with different amplitudes."""
     rng = np.random.default_rng(0)
@@ -94,6 +124,7 @@ def validate_real_checkpoints(
         backend_kwargs: dict[str, Any] = {}
         if token is not None:
             backend_kwargs["token"] = token
+        extractor = None
         try:
             extractor = FoundationEmbeddingExtractor(
                 model_key,
@@ -144,6 +175,14 @@ def validate_real_checkpoints(
                     "reason": f"{type(exc).__name__}: {exc}",
                 }
             )
+        finally:
+            if extractor is not None and extractor.model is not None:
+                if hasattr(extractor.model, "release_memory"):
+                    extractor.model.release_memory()
+                extractor.model = None
+            extractor = None
+            _free_torch_memory()
+            _evict_ci_hf_cache(spec.hub_repo)
     return records
 
 
@@ -183,6 +222,7 @@ def validate_real_training(
                     }
                 )
                 continue
+            classifier = None
             try:
                 with tempfile.TemporaryDirectory(
                     prefix=f"coco-{model_key}-{train_mode}-"
@@ -236,6 +276,12 @@ def validate_real_training(
                         "reason": f"{type(exc).__name__}: {exc}",
                     }
                 )
+            finally:
+                if classifier is not None:
+                    classifier.release_memory()
+                    classifier = None
+                _free_torch_memory()
+        _evict_ci_hf_cache(spec.hub_repo)
     return records
 
 
