@@ -5,8 +5,6 @@ from __future__ import annotations
 import argparse
 import gc
 import json
-import os
-import shutil
 import sys
 import tempfile
 from collections.abc import Sequence
@@ -66,20 +64,6 @@ def _free_torch_memory() -> None:
     torch = sys.modules.get("torch")
     if torch is not None and torch.cuda.is_available():
         torch.cuda.empty_cache()
-
-
-def _evict_ci_hf_cache(repo_id: str | None) -> None:
-    """Drop a model's Hugging Face cache entry on CI runners to bound disk use."""
-    if not os.environ.get("CI") or not repo_id:
-        return
-    constants = sys.modules.get("huggingface_hub.constants")
-    if constants is None:
-        return
-    repo_dir = Path(constants.HF_HUB_CACHE) / f"models--{repo_id.replace('/', '--')}"
-    shutil.rmtree(repo_dir, ignore_errors=True)
-    xet_cache = getattr(constants, "HF_XET_CACHE", None)
-    if xet_cache:
-        shutil.rmtree(xet_cache, ignore_errors=True)
 
 
 def _random_walk_windows(n_chans: int, n_times: int, n_windows: int = 8) -> np.ndarray:
@@ -178,7 +162,6 @@ def validate_real_checkpoints(
                 extractor.model = None
             extractor = None
             _free_torch_memory()
-            _evict_ci_hf_cache(spec.hub_repo)
     return records
 
 
@@ -277,7 +260,6 @@ def validate_real_training(
                     classifier.release_memory()
                     classifier = None
                 _free_torch_memory()
-        _evict_ci_hf_cache(spec.hub_repo)
     return records
 
 

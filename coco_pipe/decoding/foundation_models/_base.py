@@ -143,6 +143,7 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
     _precision: str = "fp32"
     _n_outputs: int | None = None
     _expected_n_chans: int | None = None
+    _input_sfreq: float | None = None
     signal_metadata_: SignalMetadata | None = None
     _net_ = None
     _model = None
@@ -758,10 +759,12 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
                 "Model must be fitted before transform/predict. Call fit() first."
             )
         model_meta = self.get_embedding_info()
-        base = getattr(self._model, "get_base_model", None)
-        base = base() if base is not None else self._model
-        adapted_sfreq = getattr(base, "_input_sfreq", None)
-        if meta.sfreq != model_meta.pretrained_sfreq and adapted_sfreq != meta.sfreq:
+        expected_sfreq = (
+            self._input_sfreq
+            if self._input_sfreq is not None
+            else model_meta.pretrained_sfreq
+        )
+        if meta.sfreq != expected_sfreq:
             warnings.warn(
                 f"{model_meta.display_name}: input sfreq ({meta.sfreq} Hz) != "
                 f"pretrained sfreq ({model_meta.pretrained_sfreq} Hz). "

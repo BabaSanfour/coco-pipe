@@ -473,6 +473,7 @@ class BrainDecodeBackend(BackendBase):
             pooling=pooling,
         )
         backend._bendr_channel_layer = bendr_channel_layer
+        backend._input_sfreq = resample_sfreq if resample_sfreq is not None else sfreq
         if electrode_names:
             backend._expected_n_chans = len(electrode_names)
         if metadata.hub_repo is not None:

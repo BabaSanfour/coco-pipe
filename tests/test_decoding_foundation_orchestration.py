@@ -1,4 +1,6 @@
 import os
+import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -23,9 +25,11 @@ from coco_pipe.decoding.foundation_models import (
 from coco_pipe.decoding.foundation_models._base import BackendBase
 from coco_pipe.decoding.foundation_models._braindecode import BrainDecodeBackend
 from coco_pipe.decoding.foundation_models.validation import (
+    REAL_MODEL_KEYS,
     validate_real_checkpoints,
     validate_real_training,
 )
+from coco_pipe.decoding.registry import get_foundation_model_spec
 
 
 class FakeFoundationBackend(BackendBase):
@@ -490,13 +494,33 @@ def test_grid_over_lora_and_trainer_fields():
     assert search["MeanTestScore"].notna().all()
 
 
+def _evict_hf_cache(model_key: str) -> None:
+    cache_dir = os.environ.get("HF_HUB_CACHE")
+    if not cache_dir:
+        return
+    repo_id = get_foundation_model_spec(model_key).hub_repo
+    if repo_id:
+        shutil.rmtree(
+            Path(cache_dir) / f"models--{repo_id.replace('/', '--')}",
+            ignore_errors=True,
+        )
+
+
 @pytest.mark.real_checkpoints
 @pytest.mark.skipif(
     os.environ.get("COCO_PIPE_RUN_REAL_FOUNDATION") != "1",
     reason="requires network access and real foundation checkpoints",
 )
 def test_real_foundation_checkpoints():
-    records = validate_real_checkpoints()
+    # SignalJEPA's pretrained encoder collapses in braindecode itself (to report
+    # upstream); the check has to keep flagging it until that is fixed
+    known_degenerate = {"signaljepa"}
+    records = []
+    for model_key in REAL_MODEL_KEYS:
+        try:
+            records.extend(validate_real_checkpoints([model_key]))
+        finally:
+            _evict_hf_cache(model_key)
     assert records
     assert all(
         record["status"]
@@ -508,9 +532,6 @@ def test_real_foundation_checkpoints():
         }
         for record in records
     )
-    # SignalJEPA's pretrained encoder collapses in braindecode itself (to report
-    # upstream); the check has to keep flagging it until that is fixed
-    known_degenerate = {"signaljepa"}
     for record in records:
         expected = (
             "degenerate" if record["model_key"] in known_degenerate else "verified"
@@ -524,7 +545,12 @@ def test_real_foundation_checkpoints():
     reason="requires real checkpoints and substantial CPU/GPU time",
 )
 def test_real_foundation_training():
-    records = validate_real_training()
+    records = []
+    for model_key in REAL_MODEL_KEYS:
+        try:
+            records.extend(validate_real_training([model_key]))
+        finally:
+            _evict_hf_cache(model_key)
     assert records
     assert all(
         record["status"] in {"verified", "unsupported", "failed"} for record in records
