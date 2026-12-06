@@ -521,11 +521,7 @@ class BrainDecodeBackend(BackendBase):
     def _pool_reve(self, tokens, pooling: str):
         if pooling == "attention":
             return _base_model(self._model)._attention_pooling(tokens)
-        if pooling == "mean":
-            return tokens.mean(dim=(1, 2))
-        raise ValueError(
-            f"REVE supports pooling='mean' or 'attention', got {pooling!r}."
-        )
+        return tokens.mean(dim=(1, 2))
 
     def pool_tokens(self, tokens: np.ndarray, pooling: str) -> np.ndarray:
         """Pool REVE tokens by ``'mean'`` or ``'attention'``."""

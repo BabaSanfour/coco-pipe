@@ -7,6 +7,7 @@ import gc
 import json
 import os
 import shutil
+import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -62,22 +63,17 @@ DEGENERATE_SPREAD = 1e-4
 def _free_torch_memory() -> None:
     """Reclaim Python and CUDA memory between heavy checkpoint runs."""
     gc.collect()
-    try:
-        import torch
-
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-    except ImportError:
-        pass
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def _evict_ci_hf_cache(repo_id: str | None) -> None:
     """Drop a model's Hugging Face cache entry on CI runners to bound disk use."""
     if not os.environ.get("CI") or not repo_id:
         return
-    try:
-        from huggingface_hub import constants
-    except ImportError:
+    constants = sys.modules.get("huggingface_hub.constants")
+    if constants is None:
         return
     repo_dir = Path(constants.HF_HUB_CACHE) / f"models--{repo_id.replace('/', '--')}"
     shutil.rmtree(repo_dir, ignore_errors=True)
