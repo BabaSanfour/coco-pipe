@@ -607,6 +607,9 @@ def test_write_embedding_dataset_writes_bids_files_and_sidecars(tmp_path):
     assert description["BIDSVersion"] == "1.10.1"
     assert description["DatasetType"] == "derivative"
     assert description["GeneratedBy"][0]["Name"] == "coco-pipe"
+    assert description["GeneratedBy"][0]["Version"] == get_package_version_with_commit(
+        "coco-pipe"
+    )
     assert description["DatasetLinks"] == {"preproc": "../preproc"}
     assert description["SourceDatasets"] == [{"URL": "../preproc"}]
     table = pd.read_csv(root / "descriptions.tsv", sep="\t")
@@ -629,12 +632,17 @@ def test_write_embedding_dataset_writes_bids_files_and_sidecars(tmp_path):
     assert "windowembeddings" in (root / "README.md").read_text()
 
     sidecar = root / "task-rest_desc-base_windowembeddings.json"
+    sidecar_data = json.loads(sidecar.read_text())
     with xr.open_dataset(recording_file.fpath, engine="h5netcdf") as ds:
-        assert json.loads(sidecar.read_text()) == {
+        assert sidecar_data == {
             "Description": "Every epoch, pretrained weights: one vector per window.",
             **json.loads(ds.attrs["config"]),
             "ConfigHash": ds.attrs["config_hash"],
         }
+    assert sidecar_data["Software"] == {
+        pkg: get_package_version_with_commit(pkg)
+        for pkg in ("coco-pipe", "braindecode", "torch", "transformers")
+    }
     assert recording_file.find_matching_sidecar(extension=".json") == sidecar
 
     before = {path: path.read_bytes() for path in written}
@@ -1001,41 +1009,12 @@ def test_load_embeddings_attaches_subject_metadata(tmp_path):
         load_embeddings(whole, subject_metadata_df=meta)
 
 
-def test_embedding_software_versions_and_legacy_file_without_software(tmp_path):
-    expected_software = {
-        pkg: get_package_version_with_commit(pkg)
-        for pkg in ("coco-pipe", "braindecode", "torch", "transformers")
-    }
-    root, _ = _embedding_dataset(tmp_path)
-    _write_dataset(root, descriptions={"base": "Every epoch"})
-
-    sidecar = json.loads(
-        (root / "task-rest_desc-base_windowembeddings.json").read_text()
-    )
-    assert sidecar["Software"] == expected_software
-    loaded = load_embeddings(root / "task-rest_desc-base_windowembeddings.nc")
-    assert loaded.meta["config"]["Software"] == expected_software
-    description = json.loads((root / "dataset_description.json").read_text())
-    assert description["GeneratedBy"][0]["Version"] == expected_software["coco-pipe"]
-
-    # Legacy files written before "Software" existed still consolidate and load.
-    legacy_root = tmp_path / "legacy"
+def test_load_embeddings_reads_legacy_file_without_software(tmp_path):
     result = extract([0, 1])
-    legacy_meta = {k: v for k, v in result.metadata.items() if k != "software"}
-    paths = write_recording_embeddings(
-        {"EC": replace(result, metadata=legacy_meta)},
-        legacy_root,
-        label="base",
-        source=source_path(tmp_path),
-        source_dataset="preproc",
+    legacy = replace(
+        result, metadata={k: v for k, v in result.metadata.items() if k != "software"}
     )
-    whole = consolidate_embeddings([paths["base", "window"]], legacy_root)
-    _write_dataset(legacy_root, descriptions={"base": "Every epoch"})
-
-    legacy_loaded = load_embeddings(whole)
-    assert "Software" not in legacy_loaded.meta["config"]
-    np.testing.assert_array_equal(
-        legacy_loaded.X, result.window_embeddings.astype(np.float32)
-    )
-    legacy_sidecar = json.loads(whole.fpath.with_suffix(".json").read_text())
-    assert "Software" not in legacy_sidecar
+    paths = write_recording(tmp_path, {"EC": legacy})
+    loaded = load_embeddings(paths["base", "window"].fpath)
+    assert "Software" not in loaded.meta["config"]
+    np.testing.assert_array_equal(loaded.X, result.window_embeddings.astype(np.float32))

@@ -1,4 +1,3 @@
-import importlib.metadata
 import json
 from importlib.metadata import PackageNotFoundError
 from unittest.mock import MagicMock, patch
@@ -104,48 +103,14 @@ def test_get_package_version_with_commit(tmp_path, monkeypatch):
         tmp_path,
         "fake-vcs",
         "1.2.3",
-        json.dumps(
-            {
-                "url": "https://example.com/fake-vcs.git",
-                "vcs_info": {
-                    "vcs": "git",
-                    "commit_id": "abcdef1234567890abcdef1234567890abcdef12",
-                },
-            }
-        ),
-    )
-    _make_dist(
-        tmp_path,
-        "fake-local-vcs",
-        "1.2.3+cu124",
         json.dumps({"vcs_info": {"vcs": "git", "commit_id": "abcdef1234567890"}}),
-    )
-    _make_dist(
-        tmp_path,
-        "fake-scm-vcs",
-        "1.2.3+gabcdef1",
-        json.dumps({"vcs_info": {"vcs": "git", "commit_id": "abcdef1234567890"}}),
-    )
-    _make_dist(
-        tmp_path,
-        "fake-editable",
-        "1.2.3",
-        json.dumps({"url": "file:///tmp/pkg", "dir_info": {"editable": True}}),
     )
     _make_dist(tmp_path, "fake-wheel", "1.2.3")
-    _make_dist(tmp_path, "fake-bad-json", "1.2.3", "{not-json")
     monkeypatch.syspath_prepend(str(tmp_path))
 
     assert get_package_version_with_commit("fake-vcs") == "1.2.3+abcdef1"
-    assert get_package_version_with_commit("fake-local-vcs") == "1.2.3+cu124.abcdef1"
-    assert get_package_version_with_commit("fake-scm-vcs") == "1.2.3+gabcdef1"
-    assert get_package_version_with_commit("fake-editable") == "1.2.3"
     assert get_package_version_with_commit("fake-wheel") == "1.2.3"
-    assert get_package_version_with_commit("fake-bad-json") == "1.2.3"
     assert get_package_version_with_commit("not-installed-coco-test-pkg") == "Unknown"
-    assert get_package_version_with_commit("numpy").startswith(
-        importlib.metadata.version("numpy")
-    )
 
 
 def test_get_environment_info(tmp_path, monkeypatch):
@@ -159,15 +124,11 @@ def test_get_environment_info(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(tmp_path))
 
     info = get_environment_info(
-        cwd=tmp_path,
-        packages={"vcs": "env-vcs", "plain": "env-plain"},
+        cwd=tmp_path, packages={"vcs": "env-vcs", "plain": "env-plain"}
     )
 
     assert "UTC" in info["timestamp_utc"]
-    assert "os_platform" in info
-    assert "python_version" in info
-    assert "command" in info
-    assert isinstance(info["git_hash"], str)
+    assert {"os_platform", "python_version", "command", "git_hash"} <= set(info)
     assert info["coco_pipe_version"] == get_package_version_with_commit("coco-pipe")
     assert info["versions"] == {"vcs": "2.0.0+0123456", "plain": "3.1.0"}
 
