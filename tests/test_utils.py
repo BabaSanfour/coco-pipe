@@ -108,7 +108,7 @@ def test_get_package_version_with_commit(tmp_path, monkeypatch):
     _make_dist(tmp_path, "fake-wheel", "1.2.3")
     monkeypatch.syspath_prepend(str(tmp_path))
 
-    assert get_package_version_with_commit("fake-vcs") == "1.2.3+abcdef1"
+    assert get_package_version_with_commit("fake-vcs") == "1.2.3 (git abcdef1234567890)"
     assert get_package_version_with_commit("fake-wheel") == "1.2.3"
     assert get_package_version_with_commit("not-installed-coco-test-pkg") == "Unknown"
 
@@ -130,7 +130,10 @@ def test_get_environment_info(tmp_path, monkeypatch):
     assert "UTC" in info["timestamp_utc"]
     assert {"os_platform", "python_version", "command", "git_hash"} <= set(info)
     assert info["coco_pipe_version"] == get_package_version_with_commit("coco-pipe")
-    assert info["versions"] == {"vcs": "2.0.0+0123456", "plain": "3.1.0"}
+    assert info["versions"] == {
+        "vcs": "2.0.0 (git 0123456789abcdef)",
+        "plain": "3.1.0",
+    }
 
 
 def test_get_environment_info_returns_an_independent_copy():

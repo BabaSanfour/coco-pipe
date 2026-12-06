@@ -4,6 +4,7 @@ Shared package utilities.
 This module holds small helpers that are not specific to one subpackage.
 """
 
+import contextlib
 import datetime as dt
 import functools
 import hashlib
@@ -208,27 +209,23 @@ def get_package_version_with_commit(package_name: str) -> str:
     """Return an installed distribution version plus VCS commit, or ``"Unknown"``.
 
     For packages installed from a VCS URL (PEP 610 ``direct_url.json`` with
-    ``vcs_info.commit_id``), appends the 7-character commit hash (e.g.
-    ``"0.0.3+6afd54b"``). Non-VCS and editable installs return the version alone.
+    ``vcs_info.commit_id``), returns ``"<version> (git <commit_id>)"``. Non-VCS
+    and editable installs return the version alone.
     """
     try:
         dist = importlib.metadata.distribution(package_name)
     except importlib.metadata.PackageNotFoundError:
         return "Unknown"
     version = dist.version or "Unknown"
-    try:
+    payload = None
+    with contextlib.suppress(OSError, json.JSONDecodeError):
         raw = dist.read_text("direct_url.json")
-        payload = json.loads(raw) if raw else None
-    except (OSError, json.JSONDecodeError):
-        return version
+        if raw:
+            payload = json.loads(raw)
     vcs_info = payload.get("vcs_info") if isinstance(payload, dict) else None
     commit_id = vcs_info.get("commit_id") if isinstance(vcs_info, dict) else None
-    if isinstance(commit_id, str) and (short := commit_id.strip()[:7]):
-        if "+" in version:
-            if short in version.split("+", 1)[1]:
-                return version
-            return f"{version}.{short}"
-        return f"{version}+{short}"
+    if isinstance(commit_id, str) and (commit_id := commit_id.strip()):
+        return f"{version} (git {commit_id})"
     return version
 
 

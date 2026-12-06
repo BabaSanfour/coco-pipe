@@ -79,7 +79,8 @@ vectors, how the input is scaled, the software versions used for extraction
 keys are CamelCase, as BIDS recommends for JSON keys. Each embedding file stores
 them as the JSON text attribute ``config``, which is also the content of the
 dataset's sidecar for the file's label and suffix, and ``config_hash`` is their
-hash.
+hash. Because ``Software`` enters ``config_hash`` (``ConfigHash``), files
+extracted under different software versions are kept distinct.
 """
 
 LOADED_LEVELS: tuple[str, ...] = ("epoch", "recording")

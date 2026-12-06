@@ -25,12 +25,7 @@ from .dim_reduction import (
     shepard_diagram_data,
     trustworthiness,
 )
-from .utils import (
-    get_environment_info,
-    get_git_revision_hash,
-    get_package_version,
-    get_package_version_with_commit,
-)
+from .utils import get_environment_info, get_git_revision_hash, get_package_version
 
 if TYPE_CHECKING:
     from .dim_reduction import (
@@ -82,7 +77,6 @@ __all__ = [
     "get_environment_info",
     "get_git_revision_hash",
     "get_package_version",
-    "get_package_version_with_commit",
     "interpret_features",
     "lcmc",
     "shepard_diagram_data",
