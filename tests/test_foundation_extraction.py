@@ -100,7 +100,7 @@ def test_labram_capability_needs_known_channels():
     assert known.status == "available"
 
 
-def test_prepare_backend_and_adapt_paths():
+def test_prepare_backend_and_adapt_paths(offline):
     from coco_pipe.decoding.foundation_models._prepare import prepare_backend
 
     # 1. ValueError on invalid ndim
@@ -119,28 +119,36 @@ def test_prepare_backend_and_adapt_paths():
             ch_names=[f"ch{i}" for i in range(19)],
         )
 
-    # 2. Resampling path in PreparedBackend.adapt()
-    X = np.zeros((2, 19, 100), dtype=np.float32)
-    ch19 = [f"ch{i}" for i in range(19)]
+    # 2. Preloaded model refuses mismatched sfreq; loaded model attaches resample
+    X = np.zeros((2, 4, 100), dtype=np.float32)
+    ch4 = ["Fp1", "Fp2", "Cz", "Pz"]
     fake_model = FakeFoundationModel()
-    prepared = prepare_backend(
-        "cbramod",
-        X,
-        sfreq=100.0,
-        ch_names=ch19,
-        model=fake_model,
-    )
+    with pytest.raises(ValueError, match="expects 200 Hz input, got sfreq=100 Hz"):
+        prepare_backend("cbramod", X, sfreq=100.0, ch_names=ch4, model=fake_model)
+
+    prepared = prepare_backend("cbramod", X, sfreq=100.0, ch_names=ch4)
     assert prepared.source_sfreq == 100.0
     assert prepared.target_sfreq == 200.0
+    assert prepared.model_n_times == 200
 
-    adapted = prepared.adapt(X)
-    # 100 samples at 100 Hz resampled to 200 Hz -> 200 samples
-    assert adapted.shape[-1] == 200
+    # Reusing the loaded 100->200 Hz backend accepts 100 Hz and refuses 200 Hz.
+    reused = prepare_backend(
+        "cbramod", X, sfreq=100.0, ch_names=ch4, model=prepared.backend
+    )
+    assert reused.backend is prepared.backend
+    with pytest.raises(ValueError, match="expects 100 Hz input, got sfreq=200 Hz"):
+        prepare_backend("cbramod", X, sfreq=200.0, ch_names=ch4, model=prepared.backend)
 
     # 3. Fallback channel_adaptation when backend doesn't have get_channel_adaptation
-    # FakeFoundationModel has no get_channel_adaptation
-    adapt_dict = prepared.channel_adaptation()
-    assert adapt_dict["source_channels"] == prepared.ch_names
+    fake_prepared = prepare_backend(
+        "cbramod",
+        np.zeros((2, 4, 200), dtype=np.float32),
+        sfreq=200.0,
+        ch_names=ch4,
+        model=fake_model,
+    )
+    adapt_dict = fake_prepared.channel_adaptation()
+    assert adapt_dict["source_channels"] == fake_prepared.ch_names
     assert adapt_dict["interpolated_channels"] == []
 
 
@@ -155,17 +163,16 @@ def test_resampled_transformer_cache_matches_uncached_and_row_reordering(
     ch_names = ["Fp1", "Fp2", "Cz", "Pz"]
 
     clear_frozen_embedding_cache()
-    uncached = (
-        FoundationEmbeddingExtractor(
-            "cbramod",
-            device="cpu",
-            pretrained=False,
-            seed=0,
-            normalize_embeddings=False,
-        )
-        .extract(X, signal_metadata=SignalMetadata(sfreq=100.0, ch_names=ch_names))
-        .window_embeddings
-    )
+    extracted = FoundationEmbeddingExtractor(
+        "cbramod",
+        device="cpu",
+        pretrained=False,
+        seed=0,
+        normalize_embeddings=False,
+    ).extract(X, signal_metadata=SignalMetadata(sfreq=100.0, ch_names=ch_names))
+    assert extracted.metadata["window_n_times_original"] == 100
+    assert extracted.metadata["window_n_times_model"] == 200
+    uncached = extracted.window_embeddings
 
     transformer = FrozenBackboneTransformer(
         "cbramod",

@@ -293,7 +293,7 @@ Some operations may produce slightly different results even with the same seed:
 - **Parallel outer CV** (``n_jobs > 1``): scikit-learn's parallel backends can
   schedule workers in different orders between runs. For exact reproducibility,
   use ``n_jobs=1``.
-- **GPU operations** (for foundation models with LoRA/QLoRA): CUDA operations
+- **GPU operations** (for foundation models with LoRA): CUDA operations
   are non-deterministic by default unless ``torch.use_deterministic_algorithms(True)``
   is set.
 - **OS-level RNG state** leaking into ``random.random()`` or ``os.urandom()``

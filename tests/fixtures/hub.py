@@ -15,6 +15,7 @@ CHECKPOINT_DEFAULTS = {
     "BENDR": {"n_outputs": 1},
     # large but two blocks deep, not 24, to keep the tests light
     "STEEGFormer": {"n_outputs": 4, "embed_dim": 1024, "num_heads": 16, "depth": 2},
+    "REVE": {"depth": 2},
 }
 # Settings a checkpoint's config would otherwise provide, by repository.
 REPO_DEFAULTS = {"braindecode/STEEGFormer-largeV2": {"n_chans_pos": 256}}
@@ -50,6 +51,7 @@ def offline(monkeypatch, tmp_path):
         "EEGPT",
         "Labram",
         "LUNA",
+        "REVE",
         "SignalJEPA_Contextual",
         "STEEGFormer",
     ):

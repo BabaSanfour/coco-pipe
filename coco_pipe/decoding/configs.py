@@ -801,7 +801,7 @@ class NeuralFineTuneConfig(BaseEstimatorConfig):
     model_key: str
     backend: str = "auto"
     n_outputs: int | None = Field(None, ge=1)
-    train_mode: Literal["full", "frozen", "linear_probe", "lora", "qlora"] = "full"
+    train_mode: Literal["full", "frozen", "linear_probe", "lora"] = "full"
     trainer: TrainerConfig = Field(default_factory=TrainerConfig)
     device: DeviceConfig = Field(default_factory=DeviceConfig)
     checkpoints: CheckpointConfig = Field(default_factory=CheckpointConfig)

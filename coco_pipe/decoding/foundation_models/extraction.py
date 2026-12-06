@@ -15,8 +15,8 @@ from ...utils import get_package_version_with_commit, resolve_device
 from .._cache import make_feature_cache_key
 from .._specs import SignalMetadata
 from ..registry import get_foundation_model_spec
-from . import _montages
 from ._base import check_finite, check_weights
+from ._braindecode import _channel_target
 from ._channels import normalize_channel_names
 from ._loader import _BACKEND_MAP
 from ._prepare import prepare_backend
@@ -94,20 +94,37 @@ def check_capability(
             str(exc),
         )
     normalized = normalize_channel_names(ch_names or [])
-    # Fixed-montage models (biot/bendr/eegpt) use a faithful per-model channel
-    # construction; their availability is the required-electrode / name-vocab
-    # check, sharing one source of truth with the backend adapter.
-    if _montages.is_special(model_key):
+    if model_key in {"biot", "bendr"}:
+        from braindecode.modules import ChannelLayer
+
         fill_missing = bool((backend_kwargs or {}).get("fill_missing_channels", False))
-        plan = _montages.plan_channels(
-            model_key, normalized, fill_missing=fill_missing, sfreq=sfreq
-        )
-        if plan.status != "available":
+        strategy = "spline" if fill_missing else "exact"
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                ChannelLayer(
+                    _channel_target(model_key),
+                    strategy,
+                    [{"ch_name": name} for name in normalized],
+                )
+        except ValueError as exc:
             return CapabilityResult(
                 model_key,
                 train_mode,
                 "incompatible_channels",
-                plan.reason,
+                str(exc),
+                {"normalized_channels": normalized},
+            )
+    elif model_key == "eegpt":
+        from braindecode.models.eegpt import CHANNEL_DICT
+
+        vocab = {name.upper() for name in CHANNEL_DICT}
+        if not any(name.upper() in vocab for name in normalized):
+            return CapabilityResult(
+                model_key,
+                train_mode,
+                "incompatible_channels",
+                "No input channel is in EEGPT's 62-channel vocabulary.",
                 {"normalized_channels": normalized},
             )
     requires_adaptation = (
@@ -533,7 +550,6 @@ class FoundationEmbeddingExtractor:
             window_stop=window_stop,
             window_index=window_index,
             metadata=metadata,
-            inputs={},
         )
 
     def _extract(
@@ -545,13 +561,8 @@ class FoundationEmbeddingExtractor:
         window_stop: Sequence[int] | None,
         window_index: Sequence[int] | None,
         metadata: Mapping[str, Any] | None,
-        inputs: dict[tuple[float, float], np.ndarray],
     ) -> FoundationEmbeddingResult:
-        """Extract ``epochs``, reusing their resampled windows in ``inputs``.
-
-        ``inputs`` maps (input rate, model rate) to ``epochs`` resampled, for
-        extractors that share them (see :func:`extract_weight_sets`).
-        """
+        """Extract ``epochs`` through the prepared backend."""
         X = np.asarray(epochs, dtype=np.float32)
         if X.ndim != 3:
             raise ValueError("epochs must have shape (window, channel, time).")
@@ -578,6 +589,7 @@ class FoundationEmbeddingExtractor:
             sfreq=float(signal_metadata.sfreq),
             ch_names=ch_names,
             pooling=self.pooling,
+            resample=self.resample,
             backend_kwargs=(
                 self.backend_kwargs
                 if self.pretrained
@@ -604,12 +616,6 @@ class FoundationEmbeddingExtractor:
                 "mismatched-rate data and the embeddings will be unreliable.",
                 stacklevel=3,
             )
-        model_input = X
-        if self.resample:
-            rates = (prepared.source_sfreq, prepared.target_sfreq)
-            if rates not in inputs:
-                inputs[rates] = prepared.adapt(X)
-            model_input = inputs[rates]
         resampled = self.resample and prepared.source_sfreq != prepared.target_sfreq
         if spec.expected_passband is not None:
             band = spec.expected_passband
@@ -637,11 +643,11 @@ class FoundationEmbeddingExtractor:
             )
         outputs, pooled = {}, {}
         if self.cache_embeddings:
-            embeddings = self._embed_windows_cached(model, model_input, prepared)
+            embeddings = self._embed_windows_cached(model, X, prepared)
         else:
             embeddings, outputs, pooled = self._embed_windows(
                 model,
-                model_input,
+                X,
                 token_metadata=token_metadata,
                 views=views,
                 poolings=self.extra_poolings,
@@ -711,13 +717,13 @@ class FoundationEmbeddingExtractor:
             "embedding_dtype": str(embeddings.dtype),
             "window_count": len(X),
             "window_n_times_original": int(X.shape[-1]),
-            "window_n_times_model": int(model_input.shape[-1]),
+            "window_n_times_model": int(prepared.model_n_times),
             "window_duration_seconds": float(
                 X.shape[-1] / float(signal_metadata.sfreq)
             ),
             "software": {
                 pkg: get_package_version_with_commit(pkg)
-                for pkg in ("coco-pipe", "braindecode", "torch", "transformers")
+                for pkg in ("coco-pipe", "braindecode", "torch")
             },
         }
         if tokens is not None:
@@ -756,7 +762,7 @@ class FoundationEmbeddingExtractor:
         its windows by their epoch, and their samples count as if the epochs
         were back to back. :func:`~coco_pipe.io.write_recording_embeddings`
         takes the results. :func:`extract_weight_sets` extracts a recording with
-        several extractors, resampling it once.
+        several extractors.
         """
         return extract_weight_sets([self], recording)[0]
 
@@ -764,14 +770,12 @@ class FoundationEmbeddingExtractor:
 def extract_weight_sets(
     extractors: Sequence[FoundationEmbeddingExtractor], recording: DataContainer
 ) -> list[dict[str, FoundationEmbeddingResult]]:
-    """Extract one recording with several extractors, resampling it once.
+    """Extract one recording with several extractors.
 
     The extractors are typically one model's weight sets, its pretrained weights
-    and random ones of several seeds, each keeping its model loaded. Each
-    condition's windows are resampled once for all the extractors whose models
-    take the same rate, instead of once per extractor; the models' own input
-    scaling stays theirs. Returns, in the order of ``extractors``, what each
-    one's :meth:`~FoundationEmbeddingExtractor.extract_recording` returns.
+    and random ones of several seeds, each keeping its model loaded. Returns, in
+    the order of ``extractors``, what each one's
+    :meth:`~FoundationEmbeddingExtractor.extract_recording` returns.
     """
     rows = recording.obs_table()
     X = np.asarray(recording.X, dtype=np.float32)
@@ -785,7 +789,6 @@ def extract_weight_sets(
         part = conditions == condition
         windows = X[part]
         epochs = rows["epoch"].to_numpy(dtype=int)[part]
-        inputs: dict[tuple[float, float], np.ndarray] = {}
         for extractor, result in zip(extractors, results, strict=True):
             result[condition] = extractor._extract(
                 windows,
@@ -794,6 +797,5 @@ def extract_weight_sets(
                 window_stop=(epochs + 1) * X.shape[-1],
                 window_index=epochs,
                 metadata=None,
-                inputs=inputs,
             )
     return results

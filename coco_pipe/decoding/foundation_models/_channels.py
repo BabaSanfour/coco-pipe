@@ -1,8 +1,7 @@
 """Channel-name normalization for EEG foundation models.
 
 A dependency-free leaf module: it imports nothing from the package, so any
-module (including ``_montages``, whose constants feed the capability gate) can
-import it at module level without an import cycle.
+module can import it at module level without an import cycle.
 """
 
 from __future__ import annotations

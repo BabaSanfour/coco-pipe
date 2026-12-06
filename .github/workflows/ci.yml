@@ -155,10 +155,13 @@ jobs:
           # dependencies from PyPI
           python -m pip install --pre --no-deps --extra-index-url https://pypi.anaconda.org/scientific-python-nightly-wheels/simple "scikit-learn>=1.10.dev0"
           python -m pip install -e ".[full,test]"
+          # braindecode 2.1.0 lacks #1836, #1837 and #1838; remove at 2.2.
+          python -m pip install "braindecode @ git+https://github.com/braindecode/braindecode.git@83f756aa"
 
       - name: Run real checkpoint tests
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_HUB_CACHE: ${{ runner.temp }}/hf
           COCO_PIPE_RUN_REAL_FOUNDATION: "1"
           COCO_PIPE_RUN_REAL_FOUNDATION_TRAINING: "1"
         run: |

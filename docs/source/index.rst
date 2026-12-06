@@ -48,7 +48,7 @@ workflow, and they all speak the same :class:`~coco_pipe.io.DataContainer`.
       :link: decoding/foundation_models
       :link-type: doc
 
-      Pretrained backbones (frozen, fine-tuned, LoRA/QLoRA). In the decoding
+      Pretrained backbones (frozen, fine-tuned, LoRA). In the decoding
       module, but a wholly separate design.
 
    .. grid-item-card:: 🌀 Dimensionality Reduction

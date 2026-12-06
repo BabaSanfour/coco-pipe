@@ -273,7 +273,7 @@ def test_get_metadata_known_key():
     m = get_estimator_spec("reve")
     assert m.name == "reve"
     assert m.embedding_dim == 512
-    assert m.preferred_backend == "hugging_face"
+    assert m.preferred_backend == "braindecode"
 
 
 def test_get_metadata_cbramod():
@@ -368,7 +368,7 @@ def test_resolve_estimator_spec_neural_finetune():
         hub_repo="repo",
         embedding_dim=10,
         pretrained_sfreq=200.0,
-        preferred_backend="hf",
+        preferred_backend="braindecode",
     )
     register_estimator_spec(spec)
     res_spec = resolve_estimator_spec(

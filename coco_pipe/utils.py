@@ -53,11 +53,9 @@ PACKAGE_VERSIONS: Mapping[str, str] = {
     "antropy": "antropy",
     "neurokit2": "neurokit2",
     "braindecode": "braindecode",
-    "transformers": "transformers",
     "huggingface-hub": "huggingface-hub",
     "accelerate": "accelerate",
     "peft": "peft",
-    "bitsandbytes": "bitsandbytes",
 }
 
 __all__ = [

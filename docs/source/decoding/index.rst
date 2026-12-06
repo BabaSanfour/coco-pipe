@@ -8,7 +8,7 @@ The ``coco_pipe.decoding`` module provides a rigorous, reproducible framework fo
 neural decoding — the statistical inference of cognitive, perceptual, or clinical
 states from multivariate brain recordings. It covers **both classical machine
 learning and foundation-model pipelines** through one declarative API: scikit-learn
-estimators and frozen, fine-tuned, or parameter-efficient (LoRA/QLoRA) backbones
+estimators and frozen, fine-tuned, or parameter-efficient (LoRA) backbones
 are treated as interchangeable, directly comparable models. It is designed from
 first principles around **zero data leakage**, **independence-aware inference**,
 and a **declarative configuration** API.
@@ -26,7 +26,7 @@ and a **declarative configuration** API.
 - Registry-based estimator + metric compatibility contracts (blocked before training).
 - Full-pipeline permutation testing with optional Max-Stat temporal correction.
 - Sliding and generalizing temporal estimators (MNE meta-estimators) with tidy output.
-- Foundation model integration (frozen backbone, fine-tune, LoRA, QLoRA).
+- Foundation model integration (frozen backbone, fine-tune, LoRA).
 - Group-aware cross-validation with automatic inner CV propagation.
 - Comprehensive ``ExperimentResult`` API with 20+ diagnostic accessors.
 

@@ -15,7 +15,7 @@ from sklearn.utils.validation import check_is_fitted
 
 from ._base import validate_precision
 from ._channels import normalize_channel_names
-from ._prepare import clear_adapt_cache, prepare_backend
+from ._prepare import prepare_backend
 
 # The embeddings of one frozen backbone, by window content: each fold of a
 # cross-validation, and each head on that backbone, embeds a window once instead
@@ -25,18 +25,15 @@ _FROZEN_EMBEDDING_CACHE: dict[str, Any] = {"fingerprint": None, "rows": {}}
 
 
 def clear_frozen_embedding_cache() -> None:
-    """Empty the shared frozen-backbone embedding and adapted-window caches."""
+    """Empty the shared frozen-backbone embedding cache."""
     _FROZEN_EMBEDDING_CACHE.update(fingerprint=None, rows={})
-    clear_adapt_cache()
 
 
 def _trained_state(module: Any) -> dict[str, Any]:
     """Return the state a fit can change: trainable parameters and buffers.
 
     Frozen weights are left out: they come back when the model is loaded
-    again, the checkpoint's or the same random ones from their seed. A 4-bit
-    (QLoRA) backbone is frozen, so its quantized weights, which a plain
-    ``load_state_dict`` cannot read back, are left out.
+    again, the checkpoint's or the same random ones from their seed.
     """
     keep = {name for name, p in module.named_parameters() if p.requires_grad}
     keep |= {name for name, _ in module.named_buffers()}
@@ -126,12 +123,11 @@ class FrozenBackboneTransformer(BaseEstimator, TransformerMixin):
 
     def transform(self, X: np.ndarray) -> np.ndarray:
         check_is_fitted(self)
-        if not self.cache_embeddings:
-            adapted = self.prepared_.adapt(X, cache=True)
-            values = np.asarray(self.backend_.transform(adapted))
-            return values.reshape(len(values), -1)
-
         values = np.asarray(X, dtype=np.float32)
+        if not self.cache_embeddings:
+            out = np.asarray(self.backend_.transform(values))
+            return out.reshape(len(out), -1)
+
         fingerprint = self._fingerprint()
         if _FROZEN_EMBEDDING_CACHE["fingerprint"] != fingerprint:
             _FROZEN_EMBEDDING_CACHE.update(fingerprint=fingerprint, rows={})
@@ -144,10 +140,7 @@ class FrozenBackboneTransformer(BaseEstimator, TransformerMixin):
             {key: i for i, key in enumerate(keys) if key not in cache}.values()
         )
         if missing:
-            # Skip the window resampling cache: the smaller embeddings are
-            # already cached here, so avoid hashing and storing windows twice.
-            adapted = self.prepared_.adapt(values[missing], cache=False)
-            computed = np.asarray(self.backend_.transform(adapted))
+            computed = np.asarray(self.backend_.transform(values[missing]))
             computed = computed.reshape(len(computed), -1)
             for offset, index in enumerate(missing):
                 cache[keys[index]] = computed[offset]
@@ -287,7 +280,7 @@ class FoundationClassifier(AutoRequestMixin, ClassifierMixin, BaseEstimator):
         )
         self.backend_ = self.prepared_.backend
         self.backend_.fit(
-            self.prepared_.adapt(X, cache=True),
+            np.asarray(X, dtype=np.float32),
             # the network's outputs are classes_ in order: train on their indices
             np.searchsorted(self.classes_, y),
             groups=groups,
@@ -377,14 +370,12 @@ class FoundationClassifier(AutoRequestMixin, ClassifierMixin, BaseEstimator):
 
     def predict(self, X: np.ndarray) -> np.ndarray:
         check_is_fitted(self)
-        indices = np.asarray(self.backend_.predict(self.prepared_.adapt(X, cache=True)))
+        indices = np.asarray(self.backend_.predict(np.asarray(X, dtype=np.float32)))
         return self.classes_[indices]
 
     def predict_proba(self, X: np.ndarray) -> np.ndarray:
         check_is_fitted(self)
-        return np.asarray(
-            self.backend_.predict_proba(self.prepared_.adapt(X, cache=True))
-        )
+        return np.asarray(self.backend_.predict_proba(np.asarray(X, dtype=np.float32)))
 
     def transform(self, X: np.ndarray) -> np.ndarray:
         """Return the window embeddings of the fitted backbone.
@@ -396,9 +387,7 @@ class FoundationClassifier(AutoRequestMixin, ClassifierMixin, BaseEstimator):
         those of its test rows.
         """
         check_is_fitted(self)
-        values = np.asarray(
-            self.backend_.transform(self.prepared_.adapt(X, cache=True))
-        )
+        values = np.asarray(self.backend_.transform(np.asarray(X, dtype=np.float32)))
         return values.reshape(len(values), -1)
 
     def release_memory(self) -> None:

@@ -136,15 +136,14 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
     frozen   — backbone weights frozen; only the head trains (head-only fine-tune).
     full     — all weights train end-to-end.
     lora     — peft LoRA adapters injected; only adapter weights train.
-    qlora    — 4-bit quantized backbone + LoRA (hugging_face backend only).
     """
 
     _task: str = "classification"
-    _channel_adapter = None
     _device: str = "cpu"
     _precision: str = "fp32"
     _n_outputs: int | None = None
     _expected_n_chans: int | None = None
+    _input_sfreq: float | None = None
     signal_metadata_: SignalMetadata | None = None
     _net_ = None
     _model = None
@@ -260,7 +259,7 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
     ) -> BackendBase:
         """Load pretrained weights and return a ready-to-use backend.
 
-        All heavy imports (torch, transformers, braindecode) must happen
+        All heavy imports (torch, braindecode) must happen
         inside this method to keep the module importable without extras.
 
         Parameters
@@ -274,7 +273,7 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
         device : str
             Resolved device string (``"cpu"``, ``"cuda"``, ``"mps"``).
         train_mode : str
-            One of ``"frozen"``, ``"full"``, ``"lora"``, ``"qlora"``.
+            One of ``"frozen"``, ``"full"``, ``"lora"``.
         **backend_kwargs
             Backend-specific keyword arguments forwarded from
             ``foundation_models.load``.
@@ -294,7 +293,7 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
         """Train the model on (X, y).
 
         In ``frozen`` mode only the classification head is updated; in
-        ``full`` and ``lora``/``qlora`` modes the backbone is also trained.
+        ``full`` and ``lora`` modes the backbone is also trained.
 
         ``signal_metadata`` (sfreq + ch_names) must be declared at
         ``load(signal_metadata=...)`` time before fitting.
@@ -663,13 +662,11 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
     def _native_input(self, X: np.ndarray) -> np.ndarray:
         """Bring validated microvolt windows to the input the model was trained on.
 
-        Maps the source montage to the model's layout when the backend has a
-        channel adapter, then applies the amplitude convention the spec
-        declares (``FoundationModelSpec.input_*``).
+        Applies the amplitude convention the spec declares
+        (``FoundationModelSpec.input_*``). Runs before braindecode's in-model
+        resampling.
         """
         spec = self._metadata
-        if self._channel_adapter is not None:
-            X = self._channel_adapter(X)
         if spec.input_reference == "average":
             X = X - X.mean(axis=1, keepdims=True)
         if self._train_mode != "frozen" and spec.finetune_input_scale is not None:
@@ -762,7 +759,12 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
                 "Model must be fitted before transform/predict. Call fit() first."
             )
         model_meta = self.get_embedding_info()
-        if meta.sfreq != model_meta.pretrained_sfreq:
+        expected_sfreq = (
+            self._input_sfreq
+            if self._input_sfreq is not None
+            else model_meta.pretrained_sfreq
+        )
+        if meta.sfreq != expected_sfreq:
             warnings.warn(
                 f"{model_meta.display_name}: input sfreq ({meta.sfreq} Hz) != "
                 f"pretrained sfreq ({model_meta.pretrained_sfreq} Hz). "

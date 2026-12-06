@@ -15,13 +15,11 @@ from ...utils import resolve_device
 from ..registry import get_foundation_model_spec
 from ._base import BackendBase
 from ._braindecode import BrainDecodeBackend
-from ._hugging_face import HuggingFaceBackend
 
 if TYPE_CHECKING:
     from .._specs import SignalMetadata
 
 _BACKEND_MAP: dict[str, type[BackendBase]] = {
-    "hugging_face": HuggingFaceBackend,
     "braindecode": BrainDecodeBackend,
 }
 
@@ -42,7 +40,7 @@ def register_backend(
 
 def unregister_backend(name: str) -> None:
     """Remove a dynamically registered backend."""
-    if name in {"hugging_face", "braindecode"}:
+    if name == "braindecode":
         raise ValueError(f"Built-in backend '{name}' cannot be unregistered.")
     _BACKEND_MAP.pop(name, None)
 
@@ -65,13 +63,13 @@ def load(
         Canonical model name. Use ``list_foundation_models()`` to see available keys.
     backend : str
         ``"auto"`` selects the preferred backend from the registry.
-        Explicit: ``"hugging_face"``, ``"braindecode"``.
+        Explicit: ``"braindecode"``.
     n_outputs : int or None
         Classification outputs. ``None`` = headless / pure feature extractor.
     device : str
         ``"auto"`` (default), ``"cpu"``, ``"cuda"``, or ``"mps"``.
     train_mode : str
-        ``"frozen"`` (default) | ``"full"`` | ``"lora"`` | ``"qlora"``.
+        ``"frozen"`` (default) | ``"full"`` | ``"lora"``.
     signal_metadata : SignalMetadata, optional
         Input-data ``sfreq`` and ``ch_names``. Declare it here so the returned
         backend is immediately ready for ``transform`` / ``predict`` / ``fit``
@@ -103,12 +101,10 @@ def load(
     backend_cls = _BACKEND_MAP[backend_name]
 
     if not backend_cls.is_available():
-        # the dependency group "transformers" is installed by the extra "hf"
-        extra = {"transformers": "hf"}.get(spec.dependency_extra, spec.dependency_extra)
         raise ImportError(
             f"Model '{model_key}' requires the '{backend_name}' backend "
             f"but its dependencies are not installed.\n"
-            f'To install: pip install "coco-pipe[{extra}]"'
+            f'To install: pip install "coco-pipe[{spec.dependency_extra}]"'
         )
 
     backend_obj = backend_cls.load(

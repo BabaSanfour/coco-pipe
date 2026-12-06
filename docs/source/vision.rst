@@ -107,7 +107,7 @@ The engine is real and in active use. Highlights per module:
 
    .. grid-item-card:: 🤖 Decoding — Foundation Models
 
-      Frozen, fine-tuned, and LoRA/QLoRA backbones treated as ordinary, comparable
+      Frozen, fine-tuned, and LoRA backbones treated as ordinary, comparable
       estimators, with leakage-safe cached embeddings.
 
    .. grid-item-card:: 🌀 Dimensionality Reduction

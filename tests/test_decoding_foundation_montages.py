@@ -1,215 +1,147 @@
-"""Faithful fixed-montage channel construction for biot/bendr/eegpt.
-
-The pure-logic tests (adapters, capability gates, braindecode-constant drift)
-run offline. An opt-in end-to-end smoke that downloads the real checkpoints is
-gated behind ``COCO_PIPE_FM_NETWORK_TESTS=1``.
-"""
+"""Public-contract tests for montage adaptation in biot, bendr, and eegpt."""
 
 import os
 
 import numpy as np
 import pytest
 
-from coco_pipe.decoding.foundation_models import _montages
+from coco_pipe.decoding._specs import SignalMetadata
+from coco_pipe.decoding.foundation_models import (
+    FoundationEmbeddingExtractor,
+    check_capability,
+)
+from coco_pipe.decoding.foundation_models.validation import DEFAULT_CHANNELS
 
-NAMES_19 = [
-    "FP1",
-    "FP2",
-    "F7",
-    "F3",
-    "FZ",
-    "F4",
-    "F8",
-    "T7",
-    "C3",
-    "CZ",
-    "C4",
-    "T8",
-    "P7",
-    "P3",
-    "PZ",
-    "P4",
-    "P8",
-    "O1",
-    "O2",
-]
+pytest.importorskip("braindecode")
+torch = pytest.importorskip("torch")
 
 
-def _biot_pairs():
-    from braindecode.models.biot import BIOT_CHANNEL_ORDER
+def test_biot_bipolar_derivation_and_missing_channel_policy(offline):
+    missing = [ch for ch in DEFAULT_CHANNELS if ch != "F7"]
+    assert (
+        check_capability("biot", "frozen", 200.0, DEFAULT_CHANNELS).status
+        == "available"
+    )
+    assert (
+        check_capability("biot", "frozen", 200.0, missing).status
+        == "incompatible_channels"
+    )
+    assert (
+        check_capability(
+            "biot",
+            "frozen",
+            200.0,
+            missing,
+            backend_kwargs={"fill_missing_channels": True},
+        ).status
+        == "available"
+    )
 
-    return [tuple(label.split("-")) for label in BIOT_CHANNEL_ORDER[:16]]
-
-
-def _bendr_order():
-    from braindecode.models.bendr import BENDR_CHANNEL_ORDER
-
-    from coco_pipe.decoding.foundation_models._channels import normalize_channel_names
-
-    return normalize_channel_names(BENDR_CHANNEL_ORDER[:-1])
-
-
-# --------------------------------------------------------------------------- #
-# braindecode-constant sanity
-# --------------------------------------------------------------------------- #
-def test_bendr_order_is_19_without_scale():
-    order = _bendr_order()
-    assert len(order) == 19
-    assert "SCALE" not in order
-
-
-def test_eegpt_vocab_covers_standard_19():
-    from braindecode.models.eegpt import CHANNEL_DICT
-
-    vocab = {name.upper() for name in CHANNEL_DICT}
-    assert all(name in vocab for name in NAMES_19)
-
-
-# --------------------------------------------------------------------------- #
-# BIOT — exact bipolar derivation
-# --------------------------------------------------------------------------- #
-def test_biot_adapter_is_exact_subtraction():
-    plan = _montages.plan_channels("biot", NAMES_19)
-    assert plan.status == "available"
-    assert plan.model_n_chans == 16
-    rng = np.random.default_rng(0)
-    X = rng.standard_normal((3, 19, 50)).astype(np.float32)
-    out = plan.adapter(X)
-    assert out.shape == (3, 16, 50)
-    index = {name: i for i, name in enumerate(NAMES_19)}
-    for k, (anode, cathode) in enumerate(_biot_pairs()):
-        expected = X[:, index[anode], :] - X[:, index[cathode], :]
-        np.testing.assert_allclose(out[:, k, :], expected, rtol=1e-6)
+    X = (
+        np.random.default_rng(0)
+        .normal(scale=20.0, size=(2, len(missing), 400))
+        .astype(np.float32)
+    )
+    extractor = FoundationEmbeddingExtractor(
+        "biot", device="cpu", backend_kwargs={"fill_missing_channels": True}
+    )
+    result = extractor.extract(
+        X, signal_metadata=SignalMetadata(sfreq=200.0, ch_names=missing)
+    )
+    assert result.window_embeddings.shape == (2, 256)
+    assert np.isfinite(result.window_embeddings).all()
+    adapt = result.metadata["channel_adaptation"]
+    assert len(adapt["target_channels"]) == 16
+    assert set(adapt["interpolated_channels"]) == {"FP1-F7", "F7-T7"}
 
 
-def test_biot_missing_electrode_is_unsupported():
-    missing = [n for n in NAMES_19 if n != "F7"]
-    plan = _montages.plan_channels("biot", missing)
-    assert plan.status == "unsupported"
-    assert "F7" in plan.reason
+def test_bendr_reorder_dn3_scale_and_missing_channel_policy(offline):
+    missing = [ch for ch in DEFAULT_CHANNELS if ch != "Cz"]
+    assert (
+        check_capability("bendr", "frozen", 256.0, DEFAULT_CHANNELS).status
+        == "available"
+    )
+    assert (
+        check_capability("bendr", "frozen", 256.0, missing).status
+        == "incompatible_channels"
+    )
+    assert (
+        check_capability(
+            "bendr",
+            "frozen",
+            256.0,
+            missing,
+            backend_kwargs={"fill_missing_channels": True},
+        ).status
+        == "available"
+    )
+
+    X = (
+        np.random.default_rng(1)
+        .normal(scale=30.0, size=(2, 19, 512))
+        .astype(np.float32)
+    )
+    X[1] = 7.0  # constant window: must stay finite with zero EEG and SCALE=-1
+    seen = []
+    extractor = FoundationEmbeddingExtractor(
+        "bendr", device="cpu", normalize_embeddings=False
+    )
+    # Build once, spy on encoder input, then embed.
+    result = extractor.extract(
+        X, signal_metadata=SignalMetadata(sfreq=256.0, ch_names=DEFAULT_CHANNELS)
+    )
+    extractor.model._model.encoder.register_forward_pre_hook(
+        lambda _module, args: seen.append(args[0].detach().numpy())
+    )
+    extractor.extract(
+        X, signal_metadata=SignalMetadata(sfreq=256.0, ch_names=DEFAULT_CHANNELS)
+    )
+    assert result.window_embeddings.shape == (2, 512)
+    assert np.isfinite(result.window_embeddings).all()
+    fed = seen[-1]
+    assert fed.shape == (2, 20, 512)
+    assert fed[0, :19].min() >= -1.0 - 1e-6 and fed[0, :19].max() <= 1.0 + 1e-6
+    np.testing.assert_array_equal(fed[1, :19], np.zeros((19, 512), dtype=np.float32))
+    np.testing.assert_allclose(fed[1, 19], -1.0, atol=1e-6)
+    assert result.metadata["channel_adaptation"]["target_channels"][-1] == "SCALE"
 
 
-def test_biot_matches_standard_mixed_case_names():
-    # Standard MNE 10-20 casing (Fp1/Fz/...) must resolve against the model's
-    # all-caps canonical labels (FP1/FZ/...) — case-insensitive matching.
-    mixed = [n.capitalize() if n[-1].isdigit() else n.title() for n in NAMES_19]
-    assert "Fp1" in mixed and "Fz" in mixed  # the case-only divergent labels
-    plan = _montages.plan_channels("biot", mixed)
-    assert plan.status == "available"
-    assert plan.model_n_chans == 16
-    rng = np.random.default_rng(7)
-    X = rng.standard_normal((2, 19, 40)).astype(np.float32)
-    out = plan.adapter(X)
-    index = {name.upper(): i for i, name in enumerate(mixed)}
-    for k, (anode, cathode) in enumerate(_biot_pairs()):
-        expected = X[:, index[anode.upper()], :] - X[:, index[cathode.upper()], :]
-        np.testing.assert_allclose(out[:, k, :], expected, rtol=1e-6)
+def test_eegpt_drops_non_vocab_channels_and_refuses_disjoint_montage(offline):
+    assert (
+        check_capability("eegpt", "frozen", 256.0, ["EMG1", "ECG", "EOG"]).status
+        == "incompatible_channels"
+    )
+    extra_names = [*DEFAULT_CHANNELS, "EMG1", "ECG"]
+    assert check_capability("eegpt", "frozen", 256.0, extra_names).status == "available"
+
+    X_base = (
+        np.random.default_rng(2)
+        .normal(scale=20.0, size=(2, 19, 512))
+        .astype(np.float32)
+    )
+    X_extra = np.concatenate(
+        [X_base, np.full((2, 2, 512), 500.0, dtype=np.float32)], axis=1
+    )
+    base_res = FoundationEmbeddingExtractor(
+        "eegpt", device="cpu", pretrained=False, seed=0, normalize_embeddings=False
+    ).extract(
+        X_base, signal_metadata=SignalMetadata(sfreq=256.0, ch_names=DEFAULT_CHANNELS)
+    )
+    extra_res = FoundationEmbeddingExtractor(
+        "eegpt", device="cpu", pretrained=False, seed=0, normalize_embeddings=False
+    ).extract(
+        X_extra, signal_metadata=SignalMetadata(sfreq=256.0, ch_names=extra_names)
+    )
+    # Dropped non-vocab channels must not affect average referencing or embeddings.
+    np.testing.assert_allclose(
+        extra_res.window_embeddings, base_res.window_embeddings, rtol=1e-5, atol=1e-5
+    )
+    assert set(extra_res.metadata["channel_adaptation"]["dropped_channels"]) == {
+        "EMG1",
+        "ECG",
+    }
 
 
-# --------------------------------------------------------------------------- #
-# BENDR — reorder + dn3 normalization + computed SCALE
-# --------------------------------------------------------------------------- #
-def test_bendr_adapter_reorders_and_appends_scale():
-    plan = _montages.plan_channels("bendr", NAMES_19)
-    assert plan.status == "available"
-    assert plan.model_n_chans == 20
-    assert plan.provenance["scale_channel"] == "computed"
-    rng = np.random.default_rng(1)
-    # microvolt-scale window
-    X = (rng.standard_normal((2, 19, 64)) * 30).astype(np.float32)
-    out = plan.adapter(X)
-    assert out.shape == (2, 20, 64)
-    order = _bendr_order()
-    index = {name: i for i, name in enumerate(NAMES_19)}
-    order_idx = [index[name] for name in order]
-    for w in range(2):
-        window = X[w, order_idx, :]
-        ptp = float(window.max() - window.min())
-        scale = 2.0 * (min(ptp / _montages.BENDR_SCALE_MAX, 1.0) - 0.5)
-        np.testing.assert_allclose(
-            out[w, :19], _montages.min_max_normalize(window), rtol=1e-6
-        )
-        np.testing.assert_allclose(out[w, 19], scale, rtol=1e-6)
-        # EEG rows are min-max normalized into [-1, 1].
-        assert out[w, :19].min() >= -1.0 - 1e-6
-        assert out[w, :19].max() <= 1.0 + 1e-6
-
-
-def test_bendr_scale_constant_matches_tueg_config():
-    # data_max - data_min from SPOClab-ca/BENDR pretraining.yml (TUEG).
-    assert pytest.approx(4860.625830472267) == _montages.BENDR_SCALE_MAX
-
-
-def test_bendr_missing_electrode_is_unsupported():
-    plan = _montages.plan_channels("bendr", [n for n in NAMES_19 if n != "CZ"])
-    assert plan.status == "unsupported"
-    assert "CZ" in plan.reason
-
-
-def test_bendr_matches_standard_mixed_case_names():
-    mixed = [n.capitalize() if n[-1].isdigit() else n.title() for n in NAMES_19]
-    plan = _montages.plan_channels("bendr", mixed)
-    assert plan.status == "available"
-    assert plan.model_n_chans == 20
-
-
-def test_min_max_normalize_constant_window_is_zero():
-    x = np.full((4, 10), 7.0)
-    np.testing.assert_array_equal(_montages.min_max_normalize(x), np.zeros((4, 10)))
-
-
-# --------------------------------------------------------------------------- #
-# EEGPT — name-indexed subset
-# --------------------------------------------------------------------------- #
-def test_eegpt_all_vocab_is_passthrough():
-    plan = _montages.plan_channels("eegpt", NAMES_19)
-    assert plan.status == "available"
-    assert plan.model_n_chans == 19
-    assert plan.provenance["dropped_channels"] == []
-    # No channel is dropped → no adapter needed.
-    assert plan.adapter is None
-
-
-def test_eegpt_drops_non_vocab_channels():
-    names = [*NAMES_19, "EMG1", "ECG"]
-    plan = _montages.plan_channels("eegpt", names)
-    assert plan.status == "available"
-    assert plan.model_n_chans == 19
-    assert set(plan.provenance["dropped_channels"]) == {"EMG1", "ECG"}
-    rng = np.random.default_rng(2)
-    X = rng.standard_normal((2, 21, 40)).astype(np.float32)
-    out = plan.adapter(X)
-    assert out.shape == (2, 19, 40)
-    np.testing.assert_allclose(out, X[:, :19, :], rtol=1e-6)
-
-
-def test_eegpt_no_vocab_overlap_is_unsupported():
-    plan = _montages.plan_channels("eegpt", ["EMG1", "ECG", "EOG"])
-    assert plan.status == "unsupported"
-
-
-def test_plan_channels_rejects_non_special_model():
-    with pytest.raises(ValueError, match="no faithful construction"):
-        _montages.plan_channels("cbramod", NAMES_19)
-
-
-# --------------------------------------------------------------------------- #
-# fill_missing_channels (opt-in unipolar interpolation)
-# --------------------------------------------------------------------------- #
-def test_fill_missing_makes_biot_available_and_runs():
-    missing = [n for n in NAMES_19 if n != "F7"]  # 18 present, F7 absent
-    plan = _montages.plan_channels("biot", missing, fill_missing=True, sfreq=200.0)
-    assert plan.status == "available"
-    assert plan.provenance["filled_channels"] == ["F7"]
-    rng = np.random.default_rng(3)
-    X = (rng.standard_normal((2, 18, 64)) * 20).astype(np.float32)
-    out = plan.adapter(X)  # interpolates F7, then derives 16 bipolar channels
-    assert out.shape == (2, 16, 64)
-
-
-# --------------------------------------------------------------------------- #
-# Opt-in end-to-end smoke against the real checkpoints
-# --------------------------------------------------------------------------- #
 network = pytest.mark.skipif(
     os.environ.get("COCO_PIPE_FM_NETWORK_TESTS") != "1",
     reason="set COCO_PIPE_FM_NETWORK_TESTS=1 to download checkpoints",
@@ -223,14 +155,11 @@ network = pytest.mark.skipif(
     [("biot", 2000, 256), ("bendr", 768, 512), ("eegpt", 1000, 2048)],
 )
 def test_real_checkpoint_loads_and_forwards(model_key, n_times, feat_dim):
-    from coco_pipe.decoding._specs import SignalMetadata
-    from coco_pipe.decoding.foundation_models.extraction import (
-        FoundationEmbeddingExtractor,
+    X = (
+        np.random.default_rng(0)
+        .normal(scale=20.0, size=(2, 19, n_times))
+        .astype(np.float32)
     )
-
-    rng = np.random.default_rng(0)
-    X = (rng.standard_normal((2, 19, n_times)) * 20).astype(np.float32)
-    meta = SignalMetadata(sfreq=200.0, ch_names=NAMES_19)
-    extractor = FoundationEmbeddingExtractor(model_key)
-    result = extractor.extract(X, signal_metadata=meta)
+    meta = SignalMetadata(sfreq=200.0, ch_names=DEFAULT_CHANNELS)
+    result = FoundationEmbeddingExtractor(model_key).extract(X, signal_metadata=meta)
     assert result.window_embeddings.shape == (2, feat_dim)

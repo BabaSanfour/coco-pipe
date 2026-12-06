@@ -402,7 +402,7 @@ Enables probability calibration inside the training path.
    # Frozen backbone: embeddings from the pretrained model, decoded by a
    # classical head
    embed_cfg = FoundationEmbeddingModelConfig(
-       backend="braindecode",      # "auto" (default), "braindecode", "hugging_face"
+       backend="braindecode",      # "auto" (default), "braindecode"
        model_key="labram",         # a registered model — see list_foundation_models()
        sfreq=epochs.info["sfreq"], # sampling rate of the epochs (required)
        ch_names=ch_names,          # their channel names, in order (required)
@@ -416,11 +416,11 @@ Enables probability calibration inside the training path.
 
    # Full / parameter-efficient neural fine-tuning
    ft_cfg = NeuralFineTuneConfig(
-       backend="hugging_face",
+       backend="braindecode",
        model_key="reve",
        sfreq=epochs.info["sfreq"],
        ch_names=ch_names,
-       train_mode="qlora",         # "full", "frozen", "linear_probe", "lora", "qlora"
+       train_mode="lora",          # "full", "frozen", "linear_probe", "lora"
        lora=LoRAConfig(r=16, alpha=32),
        device=DeviceConfig(device="auto"),                    # "cpu", "cuda", "mps"
        checkpoints=CheckpointConfig(output_dir="checkpoints"),  # none saved without it

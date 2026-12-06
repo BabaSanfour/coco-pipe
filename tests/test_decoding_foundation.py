@@ -7,7 +7,7 @@ import pytest
 from coco_pipe.decoding._specs import SignalMetadata
 from coco_pipe.decoding.foundation_models import validation
 from coco_pipe.decoding.foundation_models._base import BackendBase
-from coco_pipe.decoding.foundation_models._hugging_face import HuggingFaceBackend
+from coco_pipe.decoding.foundation_models._braindecode import BrainDecodeBackend
 from coco_pipe.decoding.foundation_models._loader import (
     load,
     register_backend,
@@ -77,15 +77,14 @@ def test_load_fm_unknown_backend_raises_value_error():
 
 
 def test_load_fm_raises_import_error_when_the_backend_is_not_installed(monkeypatch):
-    monkeypatch.setitem(sys.modules, "transformers", None)
-    # the hint names an extra that exists ("hf", not the group "transformers")
-    with pytest.raises(ImportError, match=r'pip install "coco-pipe\[hf\]"'):
+    monkeypatch.setitem(sys.modules, "braindecode", None)
+    with pytest.raises(ImportError, match=r'pip install "coco-pipe\[braindecode\]"'):
         load("reve", backend="auto")
 
 
 def test_register_backend_errors():
     with pytest.raises(KeyError, match="already registered"):
-        register_backend("hugging_face", HuggingFaceBackend)
+        register_backend("braindecode", BrainDecodeBackend)
 
     class FakeBackend:
         pass
@@ -96,7 +95,7 @@ def test_register_backend_errors():
 
 def test_unregister_backend_errors():
     with pytest.raises(ValueError, match="cannot be unregistered"):
-        unregister_backend("hugging_face")
+        unregister_backend("braindecode")
 
 
 def test_resolve_device(monkeypatch):
@@ -127,8 +126,8 @@ def test_validate_real_checkpoints_embeds_different_windows(offline):
 
 
 def test_validate_real_training_fits_and_reloads_a_checkpoint(offline):
-    linear_probe, qlora = validation.validate_real_training(
-        ["cbramod"], train_modes=["linear_probe", "qlora"]
+    linear_probe, unsupported = validation.validate_real_training(
+        ["cbramod"], train_modes=["linear_probe", "unsupported"]
     )
 
     assert linear_probe["status"] == "verified"
@@ -136,10 +135,9 @@ def test_validate_real_training_fits_and_reloads_a_checkpoint(offline):
     assert linear_probe["probability_shape"] == [2, 2]
     assert linear_probe["training_history_rows"] == 1
     assert linear_probe["trainable_parameters"] > 0
-    # braindecode models do not quantize
-    assert qlora == {
+    assert unsupported == {
         "model_key": "cbramod",
-        "train_mode": "qlora",
+        "train_mode": "unsupported",
         "status": "unsupported",
     }
 
@@ -159,7 +157,7 @@ def test_validation_cli_writes_the_records_and_fails_on_a_failed_model(
 
     (record,) = run("--models", "cbramod")
     assert record["status"] == "verified"
-    (record,) = run("--models", "cbramod", "--training", "--train-modes", "qlora")
+    (record,) = run("--models", "eegnet", "--training", "--train-modes", "linear_probe")
     assert record["status"] == "unsupported"
 
     def unreachable(cls, repo_id, **kwargs):

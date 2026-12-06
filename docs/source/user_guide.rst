@@ -34,7 +34,7 @@ programmatic interface, see the :doc:`api_reference`.
       :link: decoding/foundation_models
       :link-type: doc
 
-      Pretrained backbones (frozen, fine-tuned, LoRA/QLoRA). Lives in the
+      Pretrained backbones (frozen, fine-tuned, LoRA). Lives in the
       decoding module but has a wholly separate design.
 
    .. grid-item-card:: 🌀 Dimensionality Reduction

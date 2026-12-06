@@ -641,7 +641,7 @@ def test_write_embedding_dataset_writes_bids_files_and_sidecars(tmp_path):
         }
     assert sidecar_data["Software"] == {
         pkg: get_package_version_with_commit(pkg)
-        for pkg in ("coco-pipe", "braindecode", "torch", "transformers")
+        for pkg in ("coco-pipe", "braindecode", "torch")
     }
     assert recording_file.find_matching_sidecar(extension=".json") == sidecar
 
