@@ -24,7 +24,7 @@ from coco_pipe.io.embeddings import (
     write_transformed_embeddings,
 )
 from coco_pipe.transforms.subject_alignment import EuclideanAlign, RiemannAlign
-from coco_pipe.utils import stable_hash
+from coco_pipe.utils import get_package_version_with_commit, stable_hash
 from tests.fixtures.embeddings import TokenModel, extract, source_path, write_recording
 
 
@@ -999,3 +999,43 @@ def test_load_embeddings_attaches_subject_metadata(tmp_path):
         )
     with pytest.raises(ValueError, match="subject_key must be provided"):
         load_embeddings(whole, subject_metadata_df=meta)
+
+
+def test_embedding_software_versions_and_legacy_file_without_software(tmp_path):
+    expected_software = {
+        pkg: get_package_version_with_commit(pkg)
+        for pkg in ("coco-pipe", "braindecode", "torch", "transformers")
+    }
+    root, _ = _embedding_dataset(tmp_path)
+    _write_dataset(root, descriptions={"base": "Every epoch"})
+
+    sidecar = json.loads(
+        (root / "task-rest_desc-base_windowembeddings.json").read_text()
+    )
+    assert sidecar["Software"] == expected_software
+    loaded = load_embeddings(root / "task-rest_desc-base_windowembeddings.nc")
+    assert loaded.meta["config"]["Software"] == expected_software
+    description = json.loads((root / "dataset_description.json").read_text())
+    assert description["GeneratedBy"][0]["Version"] == expected_software["coco-pipe"]
+
+    # Legacy files written before "Software" existed still consolidate and load.
+    legacy_root = tmp_path / "legacy"
+    result = extract([0, 1])
+    legacy_meta = {k: v for k, v in result.metadata.items() if k != "software"}
+    paths = write_recording_embeddings(
+        {"EC": replace(result, metadata=legacy_meta)},
+        legacy_root,
+        label="base",
+        source=source_path(tmp_path),
+        source_dataset="preproc",
+    )
+    whole = consolidate_embeddings([paths["base", "window"]], legacy_root)
+    _write_dataset(legacy_root, descriptions={"base": "Every epoch"})
+
+    legacy_loaded = load_embeddings(whole)
+    assert "Software" not in legacy_loaded.meta["config"]
+    np.testing.assert_array_equal(
+        legacy_loaded.X, result.window_embeddings.astype(np.float32)
+    )
+    legacy_sidecar = json.loads(whole.fpath.with_suffix(".json").read_text())
+    assert "Software" not in legacy_sidecar

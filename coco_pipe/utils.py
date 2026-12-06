@@ -65,6 +65,7 @@ __all__ = [
     "get_environment_info",
     "get_git_revision_hash",
     "get_package_version",
+    "get_package_version_with_commit",
     "import_optional_dependency",
     "permute_labels_within_strata",
     "resolve_n_jobs",
@@ -203,6 +204,34 @@ def get_package_version(package_name: str) -> str:
         return "Unknown"
 
 
+def get_package_version_with_commit(package_name: str) -> str:
+    """Return an installed distribution version plus VCS commit, or ``"Unknown"``.
+
+    For packages installed from a VCS URL (PEP 610 ``direct_url.json`` with
+    ``vcs_info.commit_id``), appends the 7-character commit hash (e.g.
+    ``"0.0.3+6afd54b"``). Non-VCS and editable installs return the version alone.
+    """
+    try:
+        dist = importlib.metadata.distribution(package_name)
+    except importlib.metadata.PackageNotFoundError:
+        return "Unknown"
+    version = dist.version or "Unknown"
+    try:
+        raw = dist.read_text("direct_url.json")
+        payload = json.loads(raw) if raw else None
+    except (OSError, json.JSONDecodeError):
+        return version
+    vcs_info = payload.get("vcs_info") if isinstance(payload, dict) else None
+    commit_id = vcs_info.get("commit_id") if isinstance(vcs_info, dict) else None
+    if isinstance(commit_id, str) and (short := commit_id.strip()[:7]):
+        if "+" in version:
+            if short in version.split("+", 1)[1]:
+                return version
+            return f"{version}.{short}"
+        return f"{version}+{short}"
+    return version
+
+
 def _collect_environment_info(
     cwd: str | os.PathLike[str] | None,
     packages: Mapping[str, str],
@@ -212,9 +241,9 @@ def _collect_environment_info(
         "python_version": platform.python_version(),
         "command": shlex.join(sys.argv),
         "git_hash": get_git_revision_hash(cwd=cwd),
-        "coco_pipe_version": get_package_version("coco-pipe"),
+        "coco_pipe_version": get_package_version_with_commit("coco-pipe"),
         "versions": {
-            label: get_package_version(distribution)
+            label: get_package_version_with_commit(distribution)
             for label, distribution in packages.items()
         },
     }
