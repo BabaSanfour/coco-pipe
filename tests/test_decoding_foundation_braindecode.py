@@ -23,7 +23,16 @@ from tests.fixtures.hub import LATEST
 pytest.importorskip("braindecode")
 torch = pytest.importorskip("torch")
 
-BACKBONES = ["bendr", "biot", "cbramod", "eegpt", "labram", "luna", "signaljepa"]
+BACKBONES = [
+    "bendr",
+    "biot",
+    "cbramod",
+    "eegpt",
+    "labram",
+    "luna",
+    "reve",
+    "signaljepa",
+]
 
 
 def _load(
@@ -77,8 +86,18 @@ def test_backbones_embed_and_expose_their_tokens(offline, model_key):
     feature_axis = layout["token_axes"].index(layout["token_feature_axis"])
     assert tokens.shape[feature_axis] == spec.embedding_dim
     assert "model" in backend.checkpoint_components()
-    with pytest.raises(NotImplementedError, match="no pooling but its own"):
-        backend.pool_tokens(tokens, "attention")
+    if model_key == "reve":
+        attn = backend.pool_tokens(tokens, "attention")
+        assert attn.shape == (4, spec.embedding_dim)
+        assert np.isfinite(attn).all()
+        np.testing.assert_allclose(
+            backend.pool_tokens(tokens, "mean"), pooled, rtol=1e-5, atol=1e-6
+        )
+        with pytest.raises(ValueError, match="pooling='mean' or 'attention'"):
+            backend.pool_tokens(tokens, "max")
+    else:
+        with pytest.raises(NotImplementedError, match="no pooling but its own"):
+            backend.pool_tokens(tokens, "attention")
 
 
 def _weights(backend):
@@ -140,19 +159,27 @@ def test_random_weights_need_a_seed(offline, weights, message):
         _load("cbramod", **weights)
 
 
-@pytest.mark.parametrize("model_key", ["cbramod", "bendr"])
+@pytest.mark.parametrize("model_key", ["cbramod", "bendr", "reve"])
 def test_train_modes_choose_what_trains(offline, model_key):
+    def numel(backend):
+        return sum(
+            parameter.numel()
+            for component in backend.checkpoint_components().values()
+            for parameter in component.parameters()
+            if parameter.requires_grad
+        )
+
     frozen, _ = _load(model_key, "frozen")
     head = _trainable(frozen)
     assert head and all("lora" not in name for name in head)
 
     full, _ = _load(model_key, "full")
-    assert len(_trainable(full)) > len(head)
+    assert numel(full) > numel(frozen)
 
     lora, _ = _load(model_key, "lora", lora_r=4, lora_alpha=8)
     trained = _trainable(lora)
     assert any("lora_" in name for name in trained)
-    assert len(trained) < len(_trainable(full))
+    assert numel(lora) < numel(full)
 
 
 def test_fit_predict_and_reset_head(offline):
@@ -373,7 +400,11 @@ AUTHORS_INPUT = {
 def test_models_receive_the_input_of_their_authors(offline, model_key):
     backend, X = _load(model_key, "full")
     seen = []
-    backend._model.register_forward_pre_hook(
+    hook_target = {
+        "biot": getattr(backend._model, "encoder", None),
+        "eegpt": getattr(backend._model, "target_encoder", None),
+    }.get(model_key, backend._model)
+    hook_target.register_forward_pre_hook(
         lambda _module, args: seen.append(args[0].detach().numpy())
     )
 
@@ -384,12 +415,54 @@ def test_models_receive_the_input_of_their_authors(offline, model_key):
     )
     backend.predict_proba(X)
 
-    adapter = backend._channel_adapter
-    expected = AUTHORS_INPUT[model_key](adapter(X) if adapter else X)
+    mapped = X
+    if model_key == "biot":
+        from braindecode.models.biot import BIOT_CHANNEL_ORDER
+
+        index = {name.upper(): i for i, name in enumerate(DEFAULT_CHANNELS)}
+        mapped = np.stack(
+            [
+                X[:, index[a], :] - X[:, index[b], :]
+                for a, b in (label.split("-") for label in BIOT_CHANNEL_ORDER[:16])
+            ],
+            axis=1,
+        )
+    expected = AUTHORS_INPUT[model_key](mapped)
     # embedding, prediction, training and probabilities all see that input
     assert len(seen) == 4
     for batch in (seen[0], seen[1], seen[3]):
         np.testing.assert_allclose(batch, expected, rtol=1e-4, atol=1e-6)
+
+
+def test_reve_pooling_input_convention_and_guardrails(offline):
+    backend, X = _load("reve", "frozen", pooling="attention")
+    pooled, tokens = backend.transform(X, return_tokens=True)
+    np.testing.assert_allclose(
+        backend.pool_tokens(tokens, "attention"), pooled, rtol=1e-5, atol=1e-6
+    )
+
+    # Frozen REVE z-scores and clips to ±15; trained REVE scales to 100 µV units.
+    X_art = X.copy()
+    X_art[0, 0, 0] = 5000.0
+    seen = []
+    backend._model.register_forward_pre_hook(
+        lambda _module, args: seen.append(args[0].detach().numpy().copy())
+    )
+    backend.transform(X_art)
+    assert seen[-1].max() == pytest.approx(15.0)
+    np.testing.assert_allclose(seen[-1][1].std(axis=-1, ddof=1), 1.0, rtol=1e-4)
+
+    full, _ = _load("reve", "full")
+    full._model.register_forward_pre_hook(
+        lambda _module, args: seen.append(args[0].detach().numpy().copy())
+    )
+    full.predict(X_art)
+    np.testing.assert_allclose(seen[-1], X_art / 100.0, rtol=1e-6)
+
+    with pytest.raises(ValueError, match="no dropout in its backbone"):
+        full.set_backbone_dropout(0.1)
+    with pytest.raises(ValueError):
+        _load("reve", channels=[*DEFAULT_CHANNELS[:-1], "X1"])
 
 
 def test_bendr_head_reads_the_embedding_not_the_start_token(offline):
@@ -630,10 +703,20 @@ def test_load_errors(offline, monkeypatch):
             train_mode="frozen",
             pooling="flatten",
         )
-    with pytest.raises(ValueError, match="BrainDecodeBackend does not support"):
+    with pytest.raises(ValueError, match="pooling='mean' or 'attention'"):
         BrainDecodeBackend.load(
             "reve",
             get_estimator_spec("reve"),
+            n_outputs=None,
+            device="cpu",
+            train_mode="frozen",
+            pooling="flatten",
+            electrode_names=list(DEFAULT_CHANNELS),
+        )
+    with pytest.raises(ValueError, match="BrainDecodeBackend does not support"):
+        BrainDecodeBackend.load(
+            "unknown_model",
+            spec,
             n_outputs=None,
             device="cpu",
             train_mode="frozen",
@@ -694,13 +777,11 @@ def test_extractor_loads_again_for_another_montage(offline):
     np.testing.assert_allclose(again, first, rtol=1e-5, atol=1e-5)
 
 
-def test_weight_sets_extract_a_recording_as_each_extractor_alone(offline, monkeypatch):
-    import mne
-
+def test_weight_sets_extract_a_recording_as_each_extractor_alone(offline):
     from coco_pipe.decoding.foundation_models import extract_weight_sets
     from coco_pipe.io import DataContainer
 
-    # LUNA at 256 Hz, on windows of 2.5 s recorded at 200 Hz
+    # LUNA at 256 Hz, on windows of 2.5 s recorded at 200 Hz (in-model resample)
     conditions = ["EO", "EC", "EO", "EC"]
     recording = DataContainer(
         X=np.random.default_rng(0).normal(scale=20, size=(4, 19, 500)),
@@ -720,19 +801,9 @@ def test_weight_sets_extract_a_recording_as_each_extractor_alone(offline, monkey
         )
         for seed in (None, 0, 1)
     ]
-    resampled = []
-    resample = mne.filter.resample
-
-    def counted(*args, **kwargs):
-        resampled.append(args[0].shape)
-        return resample(*args, **kwargs)
-
-    monkeypatch.setattr(mne.filter, "resample", counted)
 
     alone = [extractor.extract_recording(recording) for extractor in extractors]
-    assert len(resampled) == 6
     together = extract_weight_sets(extractors, recording)
-    assert len(resampled) == 6 + 2  # once per condition
 
     for one, other in zip(alone, together, strict=True):
         assert one.keys() == other.keys() == {"EO", "EC"}

@@ -273,7 +273,7 @@ def test_get_metadata_known_key():
     m = get_estimator_spec("reve")
     assert m.name == "reve"
     assert m.embedding_dim == 512
-    assert m.preferred_backend == "hugging_face"
+    assert m.preferred_backend == "braindecode"
 
 
 def test_get_metadata_cbramod():

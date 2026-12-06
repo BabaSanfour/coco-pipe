@@ -22,7 +22,6 @@ from coco_pipe.decoding.foundation_models import (
 )
 from coco_pipe.decoding.foundation_models._base import BackendBase
 from coco_pipe.decoding.foundation_models._braindecode import BrainDecodeBackend
-from coco_pipe.decoding.foundation_models._hugging_face import HuggingFaceBackend
 from coco_pipe.decoding.foundation_models.validation import (
     validate_real_checkpoints,
     validate_real_training,
@@ -142,17 +141,6 @@ def test_real_backend_skorch_wrappers_register_torch_parameters():
         2,
     )
     assert sum(parameter.numel() for parameter in brain_module.parameters()) > 0
-
-    hf_backend = type("HFBackend", (), {})()
-    hf_backend._backbone = nn.Linear(4, 4)
-    hf_backend._pos_bank = nn.Linear(4, 4)
-    hf_backend._head = nn.Linear(4, 2)
-    hf_backend._train_mode = "full"
-    hf_backend._reve_forward = lambda X, return_embeddings: hf_backend._head(
-        hf_backend._backbone(X)
-    )
-    hf_module = HuggingFaceBackend._get_skorch_module(hf_backend)(hf_backend, 2)
-    assert sum(parameter.numel() for parameter in hf_module.parameters()) > 0
 
 
 @pytest.mark.parametrize("train_mode", ["linear_probe", "full", "lora"])
@@ -367,9 +355,7 @@ def test_frozen_backbone_embedding_cache_matches_uncached_and_memoizes():
 
     # Ground truth from the SAME fitted backend, bypassing the cache (the fake
     # backbone has random weights, so a second instance would differ).
-    expected = np.asarray(cached.backend_.transform(cached.prepared_.adapt(X))).reshape(
-        len(X), -1
-    )
+    expected = np.asarray(cached.backend_.transform(X)).reshape(len(X), -1)
 
     call_count = {"n": 0}
     real_transform = cached.backend_.transform
@@ -399,7 +385,7 @@ def test_frozen_backbone_embedding_cache_matches_uncached_and_memoizes():
     ).fit(X, None)
     np.testing.assert_allclose(
         other.transform(X),
-        other.backend_.transform(other.prepared_.adapt(X)),
+        other.backend_.transform(X),
         rtol=1e-6,
     )
     # and replaces them: the cache holds one backbone's embeddings at a time

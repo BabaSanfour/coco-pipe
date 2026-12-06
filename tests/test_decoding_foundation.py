@@ -7,7 +7,7 @@ import pytest
 from coco_pipe.decoding._specs import SignalMetadata
 from coco_pipe.decoding.foundation_models import validation
 from coco_pipe.decoding.foundation_models._base import BackendBase
-from coco_pipe.decoding.foundation_models._hugging_face import HuggingFaceBackend
+from coco_pipe.decoding.foundation_models._braindecode import BrainDecodeBackend
 from coco_pipe.decoding.foundation_models._loader import (
     load,
     register_backend,
@@ -77,15 +77,14 @@ def test_load_fm_unknown_backend_raises_value_error():
 
 
 def test_load_fm_raises_import_error_when_the_backend_is_not_installed(monkeypatch):
-    monkeypatch.setitem(sys.modules, "transformers", None)
-    # the hint names an extra that exists ("hf", not the group "transformers")
-    with pytest.raises(ImportError, match=r'pip install "coco-pipe\[hf\]"'):
+    monkeypatch.setitem(sys.modules, "braindecode", None)
+    with pytest.raises(ImportError, match=r'pip install "coco-pipe\[braindecode\]"'):
         load("reve", backend="auto")
 
 
 def test_register_backend_errors():
     with pytest.raises(KeyError, match="already registered"):
-        register_backend("hugging_face", HuggingFaceBackend)
+        register_backend("braindecode", BrainDecodeBackend)
 
     class FakeBackend:
         pass
@@ -96,7 +95,7 @@ def test_register_backend_errors():
 
 def test_unregister_backend_errors():
     with pytest.raises(ValueError, match="cannot be unregistered"):
-        unregister_backend("hugging_face")
+        unregister_backend("braindecode")
 
 
 def test_resolve_device(monkeypatch):

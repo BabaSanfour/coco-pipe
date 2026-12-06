@@ -14,7 +14,7 @@ models can be used in three modes:
 1. **Frozen embedding extraction**: extract features from a fixed backbone,
    then decode with a classical scikit-learn estimator.
 2. **Frozen backbone + trainable head**: fine-tune only the output head.
-3. **Full fine-tuning**: update all backbone parameters (LoRA, QLoRA, or full).
+3. **Full fine-tuning**: update all backbone parameters (LoRA or full).
 
 All modes enter through ``Experiment.run(...)`` and are compatible with the
 outer CV loop, meaning the foundation model is fit/embedded inside the
@@ -119,8 +119,7 @@ gives the result of each condition, its windows numbered by their epoch.
 An extractor on ``device="cuda"`` refuses to be built without a GPU.
 :func:`~coco_pipe.decoding.foundation_models.extract_weight_sets` runs several
 extractors over one recording, typically a model's pretrained weights and random
-ones of several seeds, and resamples the recording once for all of them; each
-result is the one the extractor alone gives:
+ones of several seeds; each result is the one the extractor alone gives:
 
 .. code-block:: python
 
@@ -150,16 +149,14 @@ checkpoint's architecture and draws new weights from the seed; when the
 backend builds LoRA adapters or a head, they are drawn from the same seed. One
 seed always gives the same network. Constant initial values (LayerNorm scales,
 zero biases) and values the architecture fixes are the same for every seed.
-REVE defines no initialisation of its own, so its weights follow transformers'
-default (normal, std 0.02), and its position bank stays the checkpoint's.
-QLoRA, which quantizes pretrained weights, is refused. The files' settings
+The files' settings
 record ``Weights`` and ``Seed``, and the writer labels them by the seed, e.g.
 ``baseRandom0`` for ``label="base"``.
 
 ---
 
-2. Neural Fine-Tuning (LoRA / QLoRA)
-------------------------------------
+2. Neural Fine-Tuning (LoRA / Full)
+-----------------------------------
 
 .. code-block:: python
 
@@ -172,12 +169,12 @@ record ``Weights`` and ``Seed``, and the writer labels them by the seed, e.g.
    config = ExperimentConfig(
        task="classification",
        models={
-           "reve_qlora": NeuralFineTuneConfig(
-               backend="hugging_face",
+           "reve_lora": NeuralFineTuneConfig(
+               backend="braindecode",
                model_key="reve",
                sfreq=epochs.info["sfreq"],
                ch_names=ch_names,
-               train_mode="qlora",
+               train_mode="lora",
                lora=LoRAConfig(r=16, alpha=32, dropout=0.05),
                device=DeviceConfig(device="auto"),
                checkpoints=CheckpointConfig(output_dir="checkpoints"),
@@ -190,7 +187,6 @@ record ``Weights`` and ``Seed``, and the writer labels them by the seed, e.g.
 A random-weights baseline fine-tunes the same architecture from random weights
 (see **Random weights** above): pass them through ``backend_kwargs``, e.g.
 ``NeuralFineTuneConfig(..., backend_kwargs={"pretrained": False, "seed": 0})``.
-QLoRA refuses it.
 
 2.1 Training Modes
 ~~~~~~~~~~~~~~~~~~
@@ -206,9 +202,6 @@ QLoRA refuses it.
    * - ``"lora"``
      - Low-Rank Adaptation. Trains small rank-decomposed matrices injected into
        transformer attention. Memory-efficient.
-   * - ``"qlora"``
-     - Quantized LoRA. Backbone quantized to 4-bit for inference; LoRA adapters
-       trained in higher precision. Most memory-efficient option.
 
 2.2 LoRA Configuration
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -305,10 +298,10 @@ The ``NeuralTrainable`` protocol requires:
 Foundation models require optional extras:
 
 - ``braindecode`` provider: ``pip install coco-pipe[braindecode]``
-- ``huggingface`` / ``qlora`` provider: ``pip install coco-pipe[hf,peft,quant]``
-- ``reve`` provider: Contact the REVE team for access.
+- LoRA adapters: ``pip install coco-pipe[braindecode,peft]``
+- REVE weights: request access to ``brain-bzh/reve-base`` on Hugging Face.
 
 .. code-block:: bash
 
-   pip install coco-pipe[hf,peft,quant]  # QLoRA path
-   pip install coco-pipe[braindecode]     # Braindecode backbone
+   pip install coco-pipe[braindecode]       # Braindecode backbones
+   pip install coco-pipe[braindecode,peft]  # LoRA fine-tuning

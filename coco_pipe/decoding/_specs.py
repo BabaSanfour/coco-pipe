@@ -666,9 +666,9 @@ ESTIMATOR_SPECS: dict[str, EstimatorSpec] = {
         checkpoint_revision="dc2a075c287bb2f6c04ee5875bd79535a0f7dba6",
         embedding_dim=512,
         pretrained_sfreq=200.0,
-        preferred_backend="hugging_face",
-        supported_train_modes=("frozen", "full", "lora", "qlora"),
-        dependency_extra="transformers",
+        preferred_backend="braindecode",
+        supported_train_modes=("frozen", "full", "lora"),
+        dependency_extra="braindecode",
         input_normalization="zscore",
         input_clip=15.0,
         finetune_input_scale=0.01,
@@ -710,11 +710,9 @@ ESTIMATOR_SPECS: dict[str, EstimatorSpec] = {
         input_normalization="quantile95",
         model_notes=(
             "Pretrained on the 16-channel TCP bipolar (double-banana) montage. "
-            "The backend constructs those 16 bipolar derivations by exact "
-            "subtraction V(A)-V(B) from a standard unipolar 10-20 montage "
-            "(never InterpolatedBIOT, whose midpoint interpolation is physically "
-            "wrong). Supported when the 16 lateral 10-20 electrodes are present; "
-            "set backend_kwargs.fill_missing_channels=True to interpolate gaps. "
+            "Built through braindecode's adapt_input (exact V(A)-V(B) derivation "
+            "from a standard unipolar 10-20 montage, or spline fill with "
+            "backend_kwargs.fill_missing_channels=True). "
             "Each bipolar channel of a window is divided by the 95th percentile "
             "of its absolute value, as in the authors' code."
         ),
@@ -807,12 +805,12 @@ ESTIMATOR_SPECS: dict[str, EstimatorSpec] = {
         dependency_extra="braindecode",
         model_notes=(
             "Pretrained at 256 Hz on 20 channels (19 standard 10-20 EEG + a "
-            "computed SCALE amplitude channel). The backend reorders the 19 EEG "
-            "into BENDR order, applies dn3 Deep1010 min-max normalization, and "
-            "appends the faithful SCALE = 2*(clamp(ptp/max_scale,1)-0.5) computed "
-            "from the raw microvolt window (TUEG max_scale=4860.63); never the "
-            "broken InterpolatedBENDR. Assumes input is in microvolts. Supported "
-            "when the 19 standard EEG channels are present."
+            "computed SCALE amplitude channel). Reorders the 19 EEG via "
+            "braindecode's ChannelLayer (exact, or spline fill with "
+            "backend_kwargs.fill_missing_channels=True), applies dn3 Deep1010 "
+            "min-max normalization, and appends SCALE = "
+            "2*(clamp(ptp/max_scale,1)-0.5) from the microvolt window "
+            "(TUEG max_scale=4860.63)."
         ),
     ),
     "steegformer_large": _fm_spec(

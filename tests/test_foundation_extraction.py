@@ -119,7 +119,7 @@ def test_prepare_backend_and_adapt_paths():
             ch_names=[f"ch{i}" for i in range(19)],
         )
 
-    # 2. Resampling path in PreparedBackend.adapt()
+    # 2. Metadata and model_n_times calculation when source_sfreq != target_sfreq
     X = np.zeros((2, 19, 100), dtype=np.float32)
     ch19 = [f"ch{i}" for i in range(19)]
     fake_model = FakeFoundationModel()
@@ -132,10 +132,7 @@ def test_prepare_backend_and_adapt_paths():
     )
     assert prepared.source_sfreq == 100.0
     assert prepared.target_sfreq == 200.0
-
-    adapted = prepared.adapt(X)
-    # 100 samples at 100 Hz resampled to 200 Hz -> 200 samples
-    assert adapted.shape[-1] == 200
+    assert prepared.model_n_times == 200
 
     # 3. Fallback channel_adaptation when backend doesn't have get_channel_adaptation
     # FakeFoundationModel has no get_channel_adaptation

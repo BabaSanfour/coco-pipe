@@ -3,9 +3,10 @@ BrainDecode Backend
 ===================
 
 Backend that loads pretrained EEG/MEG models from the braindecode library
-via ``Model.from_pretrained()``. Supports CBraMod, BIOT, LaBraM, EEGPT,
+via ``Model.from_pretrained()``. Supports REVE, CBraMod, BIOT, LaBraM, EEGPT,
 SignalJEPA, BENDR, LUNA and ST-EEGFormer (large, largeV2), and builds CTNet,
-Deep4Net, EEGNet and ShallowFBCSPNet, which have no checkpoint, from random weights.
+Deep4Net, EEGNet and ShallowFBCSPNet, which have no checkpoint, from random
+weights.
 
 To add a new braindecode model: add one entry to ``_BD_MODEL_MAP`` and one
 ``FoundationModelSpec`` entry in ``coco_pipe/decoding/_specs.py``.
@@ -23,13 +24,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from .._specs import SignalMetadata
-from . import _montages
 from ._base import BackendBase, check_weights, resolve_revision, seeded
 
 if TYPE_CHECKING:
     from .._specs import FoundationModelSpec
 
 _BD_MODEL_MAP: dict[str, tuple[str, str]] = {
+    "reve": ("REVE", "braindecode.models"),
     "cbramod": ("CBraMod", "braindecode.models"),
     "biot": ("BIOT", "braindecode.models"),
     "labram": ("Labram", "braindecode.models"),
@@ -45,12 +46,76 @@ _BD_MODEL_MAP: dict[str, tuple[str, str]] = {
     "shallowfbcspnet": ("ShallowFBCSPNet", "braindecode.models"),
 }
 
+# TUEG pretraining.yml (data_max - data_min) in microvolts for BENDR's SCALE.
+_BENDR_SCALE_MAX = 3276.7 - (-1583.9258304722666)
+
+
+def _base_model(model):
+    """Unwrap a PEFT wrapper when present."""
+    getter = getattr(model, "get_base_model", None)
+    return getter() if getter is not None else model
+
+
+def _channel_target(model_key: str) -> list[dict[str, str]]:
+    """Return the fixed target montage for BIOT (16 bipolar) or BENDR (19 EEG)."""
+    if model_key == "biot":
+        from braindecode.models.biot import BIOT_CHANNEL_ORDER
+
+        return [{"ch_name": name} for name in BIOT_CHANNEL_ORDER[:16]]
+    if model_key == "bendr":
+        from braindecode.models.bendr import BENDR_CHANNEL_ORDER
+
+        return [{"ch_name": name} for name in BENDR_CHANNEL_ORDER[:-1]]
+    raise ValueError(f"{model_key!r} has no fixed channel target.")
+
+
+def _mne_chs_info(
+    electrode_names: list[str], sfreq: float, *, on_missing: str
+) -> list[dict]:
+    """Attach standard 10-20 3D positions via MNE's colin27_1020 montage."""
+    import mne
+
+    info = mne.create_info(electrode_names, sfreq=sfreq, ch_types="eeg")
+    info.set_montage("colin27_1020", match_case=False, on_missing=on_missing)
+    return info["chs"]
+
+
+def _biot_normalize(_module, args):
+    """Divide each bipolar channel by its 95th abs-percentile (BIOT authors)."""
+    import torch
+
+    x = args[0]
+    scale = (
+        torch.quantile(x.float().abs(), 0.95, dim=-1, keepdim=True).to(x.dtype) + 1e-8
+    )
+    return (x / scale, *args[1:])
+
+
+def _eegpt_normalize(_module, args):
+    """Average-reference and convert microvolts to millivolts (EEGPT authors)."""
+    x = args[0]
+    return ((x - x.mean(dim=1, keepdim=True)) * 0.001, *args[1:])
+
+
+def _bendr_scale(x):
+    """Apply dn3 Deep1010 min-max normalization and append the SCALE channel."""
+    import torch
+
+    low = x.amin(dim=(1, 2), keepdim=True)
+    high = x.amax(dim=(1, 2), keepdim=True)
+    ptp = high - low
+    safe_ptp = torch.where(ptp > 0, ptp, torch.ones_like(ptp))
+    normed = torch.where(ptp > 0, 2.0 * (x - low) / safe_ptp - 1.0, torch.zeros_like(x))
+    scale = 2.0 * ((ptp / _BENDR_SCALE_MAX).clamp(max=1.0) - 0.5)
+    return torch.cat([normed, scale.expand(-1, 1, x.shape[-1])], dim=1)
+
 
 class BrainDecodeBackend(BackendBase):
     """Backend that delegates to braindecode.models.<Model>.from_pretrained().
 
-    Covers CBraMod, BIOT, LaBraM, EEGPT, SignalJEPA, BENDR, LUNA, ST-EEGFormer,
-    and CTNet, Deep4Net, EEGNet, ShallowFBCSPNet from random weights.
+    Covers REVE, CBraMod, BIOT, LaBraM, EEGPT, SignalJEPA, BENDR, LUNA,
+    ST-EEGFormer, and CTNet, Deep4Net, EEGNet, ShallowFBCSPNet from random
+    weights.
 
     Training modes: frozen, full, lora.
     QLoRA is not supported (requires HF quantization in from_pretrained).
@@ -58,8 +123,6 @@ class BrainDecodeBackend(BackendBase):
     BrainDecode's dict output is unwrapped in ``_forward_features`` and
     ``_forward_logits`` — no dict leaks outside those methods.
     """
-
-    _channel_plan = None
 
     def __init__(
         self,
@@ -69,6 +132,7 @@ class BrainDecodeBackend(BackendBase):
         device: str,
         train_mode: str,
         task: str,
+        pooling: str = "mean",
     ) -> None:
         self._metadata = metadata
         self._model = model
@@ -76,7 +140,14 @@ class BrainDecodeBackend(BackendBase):
         self._device = device
         self._train_mode = train_mode
         self._task = task
+        self._pooling = pooling
+        self._bendr_channel_layer = None
         self.signal_metadata_: SignalMetadata | None = None
+
+    def release_memory(self) -> None:
+        """Drop references to loaded torch modules so GC can reclaim them."""
+        super().release_memory()
+        self._bendr_channel_layer = None
 
     @classmethod
     def is_available(cls) -> bool:
@@ -176,9 +247,8 @@ class BrainDecodeBackend(BackendBase):
         check_weights(pretrained, seed)
         if train_mode == "qlora":
             raise NotImplementedError(
-                "QLoRA for BrainDecodeBackend requires HuggingFace quantization "
-                "support which is not available via braindecode.from_pretrained. "
-                "Use train_mode='lora' instead, or switch to hugging_face (REVE)."
+                "QLoRA is not supported by BrainDecodeBackend. "
+                "Use train_mode='lora' instead."
             )
         if train_mode not in metadata.supported_train_modes:
             raise ValueError(
@@ -196,112 +266,127 @@ class BrainDecodeBackend(BackendBase):
         models_module = importlib.import_module(module_path)
         electrode_names = kw.pop("electrode_names", None)
         pooling = kw.pop("pooling", "mean")
-        if pooling != "mean":
+        if model_key == "reve":
+            if pooling not in {"mean", "attention"}:
+                raise ValueError(
+                    f"REVE supports pooling='mean' or 'attention', got {pooling!r}."
+                )
+        elif pooling != "mean":
             raise ValueError(
                 f"braindecode models support pooling='mean', got {pooling!r}."
             )
         sfreq = float(kw.pop("sfreq", metadata.pretrained_sfreq))
+        input_sfreq = kw.pop("input_sfreq", None)
+        resample_sfreq = (
+            float(input_sfreq)
+            if input_sfreq is not None and float(input_sfreq) != sfreq
+            else None
+        )
         n_times = int(kw.pop("n_times", round(sfreq * 2)))
+        fill_missing = bool(kw.pop("fill_missing_channels", False))
         revision = kw.pop("revision", metadata.checkpoint_revision)
         if metadata.hub_repo is not None:
             revision = resolve_revision(
                 metadata.hub_repo, revision, token=kw.get("token")
             )
         filename = kw.pop("filename", metadata.checkpoint_filename)
-        # Faithful fixed-montage construction (BIOT bipolar derivation, BENDR
-        # reorder + computed SCALE, EEGPT name-indexed subset). The plan is the
-        # shared source of truth with the capability gate (see extraction.py);
-        # an unservable montage raises here and the extraction job records it.
-        channel_plan = None
-        if _montages.is_special(model_key):
-            fill_missing = bool(kw.pop("fill_missing_channels", False))
-            channel_plan = _montages.plan_channels(
-                model_key,
-                electrode_names or [],
-                fill_missing=fill_missing,
-                sfreq=sfreq,
-            )
-            if channel_plan.status != "available":
-                raise ValueError(
-                    f"{model_key} cannot be served on this montage: "
-                    f"{channel_plan.reason}"
-                )
         model_cls = getattr(models_module, class_name)
+        raw_chs = (
+            [{"ch_name": name} for name in electrode_names] if electrode_names else None
+        )
 
-        # Montage-dependent models need ``chs_info``. LaBraM, SignalJEPA (with its
-        # pretrained channel embeddings) and ST-EEGFormer find channels by name
-        # (ST-EEGFormer places a name outside its vocabulary at the nearest 10-05
-        # site); LUNA, and SignalJEPA with channel_embedding="scratch", embed their
-        # positions, where braindecode gives made-up positions to channels that
-        # have none.
-        if electrode_names and (
-            model_key in {"cbramod", "labram", "luna", "signaljepa"}
-            or model_key.startswith("steegformer")
-        ):
-            import mne
-
-            kw.setdefault("n_chans", len(electrode_names))
+        # Per-model construction kwargs: delegate channel mapping to braindecode's
+        # adapt_input / ChannelLayer where fixed layouts apply (BIOT, EEGPT, BENDR),
+        # keep LaBraM's per-batch ch_names, and supply MNE 10-20 coordinates only
+        # where braindecode needs positions on chs_info (LUNA, ST-EEGFormer,
+        # SignalJEPA scratch).
+        if model_key == "biot":
+            if not raw_chs:
+                raise ValueError("BIOT requires electrode_names.")
+            target = _channel_target("biot")
+            kw["chs_info"] = target
+            kw["n_chans"] = len(target)
             kw.setdefault("sfreq", sfreq)
-            needs_positions = model_key == "luna" or (
-                model_key == "signaljepa" and kw.get("channel_embedding") == "scratch"
-            )
-            if "chs_info" not in kw:
-                info = mne.create_info(electrode_names, sfreq=sfreq, ch_types="eeg")
-                info.set_montage(
-                    "colin27_1020",
-                    match_case=False,
-                    on_missing="raise" if needs_positions else "ignore",
+            kw.setdefault("n_times", n_times)
+        elif model_key == "eegpt":
+            if not raw_chs:
+                raise ValueError("EEGPT requires electrode_names.")
+            from braindecode.models.eegpt import CHANNEL_DICT
+
+            vocab = {name.upper() for name in CHANNEL_DICT}
+            kept = [name for name in electrode_names if name.upper() in vocab]
+            if not kept:
+                raise ValueError(
+                    "EEGPT: no input channel is in its 62-channel vocabulary "
+                    f"(got {electrode_names})."
                 )
-                kw["chs_info"] = info["chs"]
-        if model_key == "luna":
+            kw.update(
+                chs_info=[{"ch_name": name} for name in kept],
+                n_chans=len(kept),
+                n_times=n_times,
+                sfreq=sfreq,
+                chan_proj_type="none",
+            )
+        elif model_key == "bendr":
+            if not raw_chs:
+                raise ValueError("BENDR requires electrode_names.")
+            kw.pop("chs_info", None)
+            kw["n_chans"] = 20
+            kw.setdefault("sfreq", sfreq)
+            kw.setdefault("n_times", n_times)
+        elif model_key == "reve":
+            if raw_chs and "chs_info" not in kw:
+                kw["chs_info"] = raw_chs
+            kw.setdefault("sfreq", sfreq)
+            kw.setdefault("n_times", n_times)
+            kw.setdefault("attention_pooling", True)
+            kw.setdefault("on_non_divisible", "crop")
+        elif model_key == "labram":
+            if electrode_names:
+                kw.setdefault("n_chans", len(electrode_names))
+            kw.setdefault("sfreq", sfreq)
+            kw.setdefault("n_times", n_times)
+            kw.setdefault("on_non_divisible", "error")
+        elif model_key == "luna":
+            if electrode_names:
+                kw.setdefault("n_chans", len(electrode_names))
+                if "chs_info" not in kw:
+                    kw["chs_info"] = _mne_chs_info(
+                        electrode_names, sfreq, on_missing="raise"
+                    )
+            kw.setdefault("sfreq", sfreq)
             kw.setdefault("n_times", n_times)
             kw.setdefault("embed_dim", 64)
             kw.setdefault("num_queries", 4)
             kw.setdefault("depth", 8)
-            # braindecode>=2 pads windows that do not divide into patches.
-            kw.setdefault("on_non_divisible", "error")
-        elif model_key == "cbramod":
-            kw.setdefault("n_times", n_times)
-        elif model_key == "labram":
-            # One pretrained time embedding per 1 s patch, 16 in the checkpoint.
-            kw.setdefault("n_times", n_times)
             kw.setdefault("on_non_divisible", "error")
         elif model_key == "signaljepa":
-            # Load the full 62-row pretrained channel-embedding matrix and index
-            # the rows matching the input ``chs_info`` by name (braindecode#991),
-            # so any montage that is a subset of the pretraining set works.
             kw.setdefault("channel_embedding", "pretrain_aligned")
-            # braindecode builds a classification head either way, sized from
-            # the window length.
+            if electrode_names:
+                kw.setdefault("n_chans", len(electrode_names))
+                if "chs_info" not in kw:
+                    kw["chs_info"] = (
+                        _mne_chs_info(electrode_names, sfreq, on_missing="raise")
+                        if kw["channel_embedding"] == "scratch"
+                        else raw_chs
+                    )
+            kw.setdefault("sfreq", sfreq)
             kw.setdefault("n_times", n_times)
-        elif model_key == "eegpt":
-            # EEGPT finds each channel's embedding by name (chans_id), so it
-            # loads on a subset of its 62 pretraining channels, with no channel
-            # projection, which the checkpoint does not hold.
-            import mne
-
-            names = channel_plan.model_ch_names
-            info = mne.create_info(names, metadata.pretrained_sfreq, "eeg")
-            kw.update(
-                chs_info=info["chs"],
-                n_chans=len(names),
-                n_times=n_times,
-                chan_proj_type="none",
-            )
-        elif model_key == "biot":
-            # Plain BIOT on the 16-channel TCP bipolar montage built by exact
-            # subtraction (see channel_plan.adapter).
-            kw["n_chans"] = channel_plan.model_n_chans
-            kw.pop("chs_info", None)
-        elif model_key == "bendr":
-            # Plain BENDR on 20 channels (19 reordered EEG + computed SCALE);
-            # no chs_info → skip BENDR's exact-name check (the adapter already
-            # reorders into BENDR_CHANNEL_ORDER).
-            kw["n_chans"] = channel_plan.model_n_chans
-            kw.pop("chs_info", None)
         elif model_key.startswith("steegformer"):
+            if electrode_names:
+                kw.setdefault("n_chans", len(electrode_names))
+                if "chs_info" not in kw:
+                    kw["chs_info"] = _mne_chs_info(
+                        electrode_names, sfreq, on_missing="ignore"
+                    )
+            kw.setdefault("sfreq", sfreq)
             kw.setdefault("n_times", n_times)
             kw.setdefault("on_non_divisible", "error")
+        elif model_key == "cbramod":
+            if electrode_names:
+                kw.setdefault("n_chans", len(electrode_names))
+            kw.setdefault("sfreq", sfreq)
+            kw.setdefault("n_times", n_times)
         elif metadata.hub_repo is None:
             kw.update(n_chans=len(electrode_names), n_times=n_times, sfreq=sfreq)
             if model_key == "eegnet":
@@ -312,18 +397,10 @@ class BrainDecodeBackend(BackendBase):
         load_kwargs["revision"] = revision
         if filename is not None:
             load_kwargs["filename"] = filename
-        effective_outputs = (
-            1
-            if model_key in {"cbramod", "luna", "eegpt", "signaljepa"}
-            and n_outputs is None
-            else n_outputs
-        )
-        if effective_outputs is not None:
-            load_kwargs["n_outputs"] = effective_outputs
+        if n_outputs is not None:
+            load_kwargs["n_outputs"] = n_outputs
         if metadata.hub_repo is not None:
             with warnings.catch_warnings():
-                # braindecode asks for the channel names at forward: given below
-                warnings.filterwarnings("ignore", "Labram chs_info does not match")
                 # LaBraM beyond 16 s: the extra time embeddings would be untrained
                 warnings.filterwarnings("error", "The checkpoint holds")
                 # ST-EEGFormer without its channel slots (input channel i -> slot i)
@@ -336,9 +413,37 @@ class BrainDecodeBackend(BackendBase):
             elif not pretrained:
                 with warnings.catch_warnings():
                     warnings.filterwarnings("ignore", "Modifying chs_info argument")
-                    warnings.filterwarnings("ignore", "Labram chs_info does not match")
                     model = type(model).from_config(model.get_config())
-            if model_key == "labram" and electrode_names:
+
+            bendr_channel_layer = None
+            adapt_kw: dict = {}
+            if model_key == "biot":
+                adapt_kw.update(
+                    chs_info=raw_chs,
+                    channel_strategy="spline" if fill_missing else "exact",
+                )
+            elif model_key == "eegpt":
+                adapt_kw.update(chs_info=raw_chs, channel_strategy="exact")
+            elif model_key == "bendr":
+                from braindecode.modules import ChannelLayer
+
+                bendr_channel_layer = ChannelLayer(
+                    _channel_target("bendr"),
+                    "spline" if fill_missing else "exact",
+                    raw_chs,
+                )
+            if resample_sfreq is not None:
+                adapt_kw["sfreq"] = resample_sfreq
+            if adapt_kw:
+                with warnings.catch_warnings():
+                    warnings.filterwarnings("ignore", ".*resampled inside the model")
+                    model.adapt_input(**adapt_kw)
+
+            if model_key == "biot":
+                model.encoder.register_forward_pre_hook(_biot_normalize)
+            elif model_key == "eegpt":
+                model.target_encoder.register_forward_pre_hook(_eegpt_normalize)
+            elif model_key == "labram" and electrode_names:
                 # As in the authors' code, each channel takes the position
                 # embedding of its name, so a subset of the pretraining channels
                 # is fed as is.
@@ -363,14 +468,9 @@ class BrainDecodeBackend(BackendBase):
 
             if n_outputs is not None and metadata.hub_repo is not None:
                 model.reset_head(n_outputs)
-            if train_mode == "frozen" and n_outputs is not None:
-                for head_name in ("final_layer", "classifier", "head"):
-                    head = getattr(model, head_name, None)
-                    if head is not None:
-                        for parameter in head.parameters():
-                            parameter.requires_grad = True
-                        break
         model = model.to(device)
+        if bendr_channel_layer is not None:
+            bendr_channel_layer = bendr_channel_layer.to(device)
 
         backend = cls(
             metadata=metadata,
@@ -379,30 +479,32 @@ class BrainDecodeBackend(BackendBase):
             device=device,
             train_mode=train_mode,
             task=task,
+            pooling=pooling,
         )
+        backend._bendr_channel_layer = bendr_channel_layer
         if electrode_names:
             backend._expected_n_chans = len(electrode_names)
         if metadata.hub_repo is not None:
             backend.checkpoint_revisions = {metadata.hub_repo: revision}
         backend.weights_seed = None if pretrained else int(seed)
-        backend._channel_adapter = (
-            channel_plan.adapter if channel_plan is not None else None
-        )
-        backend._channel_plan = channel_plan
         return backend
 
-    @classmethod
-    def _forward_logits(cls, model, tensor, model_key: str):
+    def _native_input(self, X: np.ndarray) -> np.ndarray:
+        if self._metadata.name in {"biot", "eegpt"}:
+            # Normalized by forward pre-hooks after channel_layer + input_resample.
+            return np.asarray(X, dtype=np.float32)
+        return super()._native_input(X)
+
+    def _forward_logits(self, model, tensor, model_key: str):
         if model_key == "bendr":
             # The head reads the features of ``transform``, not BENDR's start
             # token (see ``_forward_features``).
-            features = cls._forward_features(model, tensor, model_key).mean(dim=1)
+            features = self._forward_features(model, tensor, model_key).mean(dim=1)
             return model.final_layer(features)
         out = model(tensor)
         return out["logits"] if isinstance(out, dict) else out
 
-    @staticmethod
-    def _forward_features(model, tensor, model_key: str):
+    def _forward_features(self, model, tensor, model_key: str):
         if model_key in {"ctnet", "deep4net", "eegnet", "shallowfbcspnet"}:
             # what their final layer reads, flattened: its last axis is time
             out = model(tensor, return_features=True)
@@ -411,6 +513,12 @@ class BrainDecodeBackend(BackendBase):
             # BENDR's own features are the output at the start token, which
             # pretraining never trained (Kostas et al. 2021), so they barely
             # vary between inputs. Return the contextualized time tokens instead.
+            resampler = getattr(_base_model(model), "input_resample", None)
+            if resampler is not None:
+                tensor = resampler(tensor)
+            if self._bendr_channel_layer is not None:
+                tensor, _ = self._bendr_channel_layer(tensor)
+            tensor = _bendr_scale(tensor)
             context = model.contextualizer(model.encoder(tensor))
             return context[:, :, 1:].transpose(1, 2)
         out = model(tensor, return_features=True)
@@ -418,6 +526,35 @@ class BrainDecodeBackend(BackendBase):
             return out
         # BIOT's features are the mean of its tokens
         return out["tokens"] if model_key == "biot" else out["features"]
+
+    def _pool_reve(self, tokens, pooling: str):
+        if pooling == "attention":
+            return _base_model(self._model)._attention_pooling(tokens)
+        if pooling == "mean":
+            return tokens.mean(dim=(1, 2))
+        raise ValueError(
+            f"REVE supports pooling='mean' or 'attention', got {pooling!r}."
+        )
+
+    def pool_tokens(self, tokens: np.ndarray, pooling: str) -> np.ndarray:
+        """Pool REVE tokens by ``'mean'`` or ``'attention'``."""
+        if self._metadata.name != "reve":
+            return super().pool_tokens(tokens, pooling)
+        import torch
+
+        if pooling not in {"mean", "attention"}:
+            raise ValueError(
+                f"REVE supports pooling='mean' or 'attention', got {pooling!r}."
+            )
+        batch_size = self._eval_batch_size()
+        chunks = []
+        with self._no_grad():
+            for start in range(0, len(tokens), batch_size):
+                batch = torch.from_numpy(tokens[start : start + batch_size]).to(
+                    self._device
+                )
+                chunks.append(self._from_tensor(self._pool_reve(batch, pooling)))
+        return np.concatenate(chunks, axis=0)
 
     def _get_skorch_module(self):
         import torch.nn as nn
@@ -479,6 +616,8 @@ class BrainDecodeBackend(BackendBase):
                 )
                 if tokens.ndim < 3:
                     pooled = tokens
+                elif self._metadata.name == "reve":
+                    pooled = self._pool_reve(tokens, self._pooling)
                 else:
                     pooled = tokens.flatten(start_dim=1, end_dim=-2).mean(dim=1)
                 embedding_chunks.append(self._from_tensor(pooled))
@@ -504,8 +643,7 @@ class BrainDecodeBackend(BackendBase):
         """Describe the upstream feature tensor.
 
         LaBraM's tokens, one per channel and time patch in a flat axis, are split
-        into those two axes, unless the model interpolates channels: its tokens
-        then cover its target channels, not the input ones, and stay flat.
+        into those two axes.
         """
         # ST-EEGFormer's patch tokens (its CLS token is not a window token)
         steegformer = {
@@ -515,6 +653,12 @@ class BrainDecodeBackend(BackendBase):
             "token_feature_axis": "feature",
         }
         layouts = {
+            "reve": {
+                "token_source": "return_features.features",
+                "token_axes": ["window", "channel", "time_patch", "feature"],
+                "token_observation_axes": ["channel", "time_patch"],
+                "token_feature_axis": "feature",
+            },
             "cbramod": {
                 "token_source": "return_features.features",
                 "token_axes": ["window", "channel", "time_patch", "feature"],
@@ -576,24 +720,36 @@ class BrainDecodeBackend(BackendBase):
         """Describe how the input channels reach the model."""
         meta = self.signal_metadata_
         source = list(meta.ch_names) if meta is not None else []
-        if self._channel_plan is not None:
-            plan = self._channel_plan
-            provenance = dict(plan.provenance)
+        layer = getattr(_base_model(self._model), "channel_layer", None)
+        if layer is None:
+            layer = self._bendr_channel_layer
+        if layer is None:
             return {
                 "source_channels": source,
-                "target_channels": list(plan.model_ch_names or []),
+                "target_channels": source,
+                "interpolated_channels": [],
                 "zero_filled_channels": [],
-                **provenance,
-                # ``filled_channels`` (provenance) are interpolated unipolar
-                # electrodes; surface them under the legacy key too.
-                "interpolated_channels": list(provenance.get("filled_channels", [])),
+                "dropped_channels": [],
             }
+        target = [c["ch_name"] for c in layer.target]
+        if self._bendr_channel_layer is not None:
+            target = [*target, "SCALE"]
+        unobserved = [
+            c["ch_name"]
+            for c, obs in zip(layer.target, layer.observed.tolist(), strict=True)
+            if not obs
+        ]
+        is_zero = layer.strategy == "zero"
+        col_used = (layer.weight.abs().sum(dim=0) > 0).tolist()
+        dropped = [
+            name for name, used in zip(source, col_used, strict=False) if not used
+        ]
         return {
             "source_channels": source,
-            "target_channels": source,
-            "interpolated_channels": [],
-            "zero_filled_channels": [],
-            "dropped_channels": [],
+            "target_channels": target,
+            "interpolated_channels": [] if is_zero else unobserved,
+            "zero_filled_channels": unobserved if is_zero else [],
+            "dropped_channels": dropped,
         }
 
     def predict(self, X: np.ndarray) -> np.ndarray:
@@ -639,6 +795,7 @@ class BrainDecodeBackend(BackendBase):
             The backend with the updated head.
         """
         self._model.reset_head(n_outputs)
+        self._model.to(self._device)
         self._n_outputs = n_outputs
         return self
 
