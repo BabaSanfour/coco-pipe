@@ -21,7 +21,7 @@ from mne_bids import (
     get_entities_from_fname,
 )
 
-from coco_pipe.utils import get_package_version, stable_hash
+from coco_pipe.utils import get_package_version_with_commit, stable_hash
 
 from ._constants import EMBEDDING_CONFIG_KEYS, EMBEDDING_VIEWS, LOADED_LEVELS
 from ._serialization import atomic_path, write_json
@@ -832,7 +832,7 @@ def write_embedding_dataset(
         "GeneratedBy": [
             {
                 "Name": "coco-pipe",
-                "Version": get_package_version("coco-pipe"),
+                "Version": get_package_version_with_commit("coco-pipe"),
                 "CodeURL": _CODE_URL,
             }
         ],

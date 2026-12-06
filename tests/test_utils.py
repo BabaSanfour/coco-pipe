@@ -1,3 +1,4 @@
+import json
 from importlib.metadata import PackageNotFoundError
 from unittest.mock import MagicMock, patch
 
@@ -8,6 +9,7 @@ from coco_pipe.utils import (
     get_environment_info,
     get_git_revision_hash,
     get_package_version,
+    get_package_version_with_commit,
     import_optional_dependency,
     resolve_n_jobs,
     run_task_batch,
@@ -85,32 +87,53 @@ def test_get_package_version_missing(mock_version):
     assert get_package_version("missing-lib") == "Unknown"
 
 
-@patch("coco_pipe.utils.get_git_revision_hash")
-@patch("coco_pipe.utils.get_package_version")
-def test_get_environment_info(mock_get_version, mock_get_git):
-    mock_get_git.return_value = "deadbeef"
+def _make_dist(tmp_path, name: str, version: str, direct_url: str | None = None):
+    dist_info = tmp_path / f"{name.replace('-', '_')}-{version}.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+        encoding="utf-8",
+    )
+    if direct_url is not None:
+        (dist_info / "direct_url.json").write_text(direct_url, encoding="utf-8")
 
-    # Return "v1" for coco-pipe, and version string for others
-    def version_side_effect(pkg):
-        return f"{pkg}_v1"
 
-    mock_get_version.side_effect = version_side_effect
+def test_get_package_version_with_commit(tmp_path, monkeypatch):
+    _make_dist(
+        tmp_path,
+        "fake-vcs",
+        "1.2.3",
+        json.dumps({"vcs_info": {"vcs": "git", "commit_id": "abcdef1234567890"}}),
+    )
+    _make_dist(tmp_path, "fake-wheel", "1.2.3")
+    monkeypatch.syspath_prepend(str(tmp_path))
 
-    custom_packages = {"pkg1": "dist1", "pkg2": "dist2"}
+    assert get_package_version_with_commit("fake-vcs") == "1.2.3 (git abcdef1234567890)"
+    assert get_package_version_with_commit("fake-wheel") == "1.2.3"
+    assert get_package_version_with_commit("not-installed-coco-test-pkg") == "Unknown"
 
-    info = get_environment_info(cwd=".", packages=custom_packages)
 
-    assert "timestamp_utc" in info
+def test_get_environment_info(tmp_path, monkeypatch):
+    _make_dist(
+        tmp_path,
+        "env-vcs",
+        "2.0.0",
+        json.dumps({"vcs_info": {"vcs": "git", "commit_id": "0123456789abcdef"}}),
+    )
+    _make_dist(tmp_path, "env-plain", "3.1.0")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    info = get_environment_info(
+        cwd=tmp_path, packages={"vcs": "env-vcs", "plain": "env-plain"}
+    )
+
     assert "UTC" in info["timestamp_utc"]
-    assert "os_platform" in info
-    assert "python_version" in info
-    assert "command" in info
-    assert info["git_hash"] == "deadbeef"
-    assert info["coco_pipe_version"] == "coco-pipe_v1"
-
-    versions = info["versions"]
-    assert versions["pkg1"] == "dist1_v1"
-    assert versions["pkg2"] == "dist2_v1"
+    assert {"os_platform", "python_version", "command", "git_hash"} <= set(info)
+    assert info["coco_pipe_version"] == get_package_version_with_commit("coco-pipe")
+    assert info["versions"] == {
+        "vcs": "2.0.0 (git 0123456789abcdef)",
+        "plain": "3.1.0",
+    }
 
 
 def test_get_environment_info_returns_an_independent_copy():

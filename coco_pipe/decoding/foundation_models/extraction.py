@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from ...utils import resolve_device
+from ...utils import get_package_version_with_commit, resolve_device
 from .._cache import make_feature_cache_key
 from .._specs import SignalMetadata
 from ..registry import get_foundation_model_spec
@@ -715,6 +715,10 @@ class FoundationEmbeddingExtractor:
             "window_duration_seconds": float(
                 X.shape[-1] / float(signal_metadata.sfreq)
             ),
+            "software": {
+                pkg: get_package_version_with_commit(pkg)
+                for pkg in ("coco-pipe", "braindecode", "torch", "transformers")
+            },
         }
         if tokens is not None:
             payload.update(token_metadata)
