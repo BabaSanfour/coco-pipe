@@ -132,11 +132,6 @@ braindecode = [
   "braindecode>=2.1",
 ]
 
-hf = [
-  "transformers",
-  "huggingface-hub",
-]
-
 peft = [
   "peft",
   "accelerate",
@@ -146,7 +141,6 @@ foundation = [
   "torch",
   "skorch",
   "braindecode>=2.1",
-  "transformers",
   "huggingface-hub",
   "peft",
   "accelerate",
@@ -160,10 +154,6 @@ mil = [
   "skorch",
   "torch",
   "torchmil",
-]
-
-quant = [
-  "bitsandbytes",
 ]
 
 moabb = [
@@ -232,7 +222,6 @@ full = [
   "antropy",
   "neurokit2",
   "braindecode>=2.1",
-  "transformers",
   "huggingface-hub",
   "peft",
   "accelerate",

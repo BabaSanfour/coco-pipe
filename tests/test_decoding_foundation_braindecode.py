@@ -690,9 +690,9 @@ def test_labram_tokens_follow_their_channel(offline):
 
 def test_load_errors(offline, monkeypatch):
     spec = get_estimator_spec("cbramod")
-    with pytest.raises(NotImplementedError, match="QLoRA"):
+    with pytest.raises(ValueError, match="supports train_mode"):
         BrainDecodeBackend.load(
-            "cbramod", spec, n_outputs=None, device="cpu", train_mode="qlora"
+            "cbramod", spec, n_outputs=None, device="cpu", train_mode="invalid"
         )
     with pytest.raises(ValueError, match="support pooling='mean'"):
         BrainDecodeBackend.load(

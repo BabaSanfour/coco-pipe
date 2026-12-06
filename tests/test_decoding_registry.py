@@ -368,7 +368,7 @@ def test_resolve_estimator_spec_neural_finetune():
         hub_repo="repo",
         embedding_dim=10,
         pretrained_sfreq=200.0,
-        preferred_backend="hf",
+        preferred_backend="braindecode",
     )
     register_estimator_spec(spec)
     res_spec = resolve_estimator_spec(

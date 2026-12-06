@@ -662,7 +662,8 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
         """Bring validated microvolt windows to the input the model was trained on.
 
         Applies the amplitude convention the spec declares
-        (``FoundationModelSpec.input_*``).
+        (``FoundationModelSpec.input_*``). Runs before braindecode's in-model
+        resampling.
         """
         spec = self._metadata
         if spec.input_reference == "average":

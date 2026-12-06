@@ -29,7 +29,7 @@ extras so you only pull what you need:
    * - ``[dim-red]`` / ``[neighbor]``
      - UMAP, PaCMAP, TriMap, PHATE and the FAISS backend.
    * - ``[foundation]``
-     - Foundation-model decoding (Hugging Face / braindecode backbones).
+     - Foundation-model decoding (braindecode backbones).
    * - ``[dask]``
      - Out-of-core PCA / TruncatedSVD on Dask arrays.
    * - ``[eeg]``

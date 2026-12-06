@@ -32,7 +32,6 @@ coco-pipe integrates with many widely used scientific Python libraries, includin
 * MOABB
 * scikit-learn
 * PyTorch
-* Hugging Face Transformers
 * PEFT
 * UMAP
 * PHATE

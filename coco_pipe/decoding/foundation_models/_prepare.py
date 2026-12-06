@@ -15,6 +15,21 @@ from ._loader import load
 __all__ = ["PreparedBackend", "prepare_backend"]
 
 
+def _model_input_sfreq(model: Any, default_sfreq: float) -> float:
+    """Return the input sampling rate a preloaded backend accepts."""
+    inner = getattr(model, "_model", None)
+    getter = getattr(inner, "get_base_model", None)
+    base = getter() if getter is not None else inner
+    for candidate in (
+        getattr(base, "_input_sfreq", None),
+        getattr(base, "sfreq", None),
+        getattr(getattr(model, "signal_metadata_", None), "sfreq", None),
+    ):
+        if candidate is not None:
+            return float(candidate)
+    return float(default_sfreq)
+
+
 @dataclass
 class PreparedBackend:
     """A loaded backend plus signal metadata."""
@@ -111,7 +126,13 @@ def prepare_backend(
             **kwargs,
         )
     else:
-        # a model given by the caller (e.g. a test double) gets the input's
+        # Preloaded backends cannot attach adapt_input(sfreq=...) retroactively.
+        built_sfreq = _model_input_sfreq(model, target_sfreq)
+        if source_sfreq != built_sfreq:
+            raise ValueError(
+                f"Given model expects {built_sfreq:g} Hz input, "
+                f"got sfreq={source_sfreq:g} Hz."
+            )
         model.signal_metadata_ = metadata
     return PreparedBackend(
         backend=model,

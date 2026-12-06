@@ -118,7 +118,6 @@ class BrainDecodeBackend(BackendBase):
     weights.
 
     Training modes: frozen, full, lora.
-    QLoRA is not supported (requires HF quantization in from_pretrained).
 
     BrainDecode's dict output is unwrapped in ``_forward_features`` and
     ``_forward_logits`` — no dict leaks outside those methods.
@@ -198,8 +197,7 @@ class BrainDecodeBackend(BackendBase):
         device : str
             Resolved device string (``"cpu"``, ``"cuda"``, ``"mps"``).
         train_mode : str
-            One of ``"frozen"``, ``"full"``, ``"lora"``. ``"qlora"`` raises
-            ``NotImplementedError``.
+            One of ``"frozen"``, ``"full"``, ``"lora"``.
         task : str, default ``"classification"``
             ``"classification"`` or ``"regression"``.
         lora_r : int, default 16
@@ -231,8 +229,6 @@ class BrainDecodeBackend(BackendBase):
             If ``model_key`` is not in ``_BD_MODEL_MAP``, if the model does not
             support ``train_mode``, or if pretrained weights are asked of a
             model without a checkpoint.
-        NotImplementedError
-            If ``train_mode="qlora"``.
         """
         if not cls.is_available():
             raise ImportError(
@@ -245,11 +241,6 @@ class BrainDecodeBackend(BackendBase):
                 f"Supported: {sorted(_BD_MODEL_MAP)}"
             )
         check_weights(pretrained, seed)
-        if train_mode == "qlora":
-            raise NotImplementedError(
-                "QLoRA is not supported by BrainDecodeBackend. "
-                "Use train_mode='lora' instead."
-            )
         if train_mode not in metadata.supported_train_modes:
             raise ValueError(
                 f"{metadata.display_name} supports train_mode in "

@@ -126,8 +126,8 @@ def test_validate_real_checkpoints_embeds_different_windows(offline):
 
 
 def test_validate_real_training_fits_and_reloads_a_checkpoint(offline):
-    linear_probe, qlora = validation.validate_real_training(
-        ["cbramod"], train_modes=["linear_probe", "qlora"]
+    linear_probe, unsupported = validation.validate_real_training(
+        ["cbramod"], train_modes=["linear_probe", "unsupported"]
     )
 
     assert linear_probe["status"] == "verified"
@@ -135,10 +135,9 @@ def test_validate_real_training_fits_and_reloads_a_checkpoint(offline):
     assert linear_probe["probability_shape"] == [2, 2]
     assert linear_probe["training_history_rows"] == 1
     assert linear_probe["trainable_parameters"] > 0
-    # braindecode models do not quantize
-    assert qlora == {
+    assert unsupported == {
         "model_key": "cbramod",
-        "train_mode": "qlora",
+        "train_mode": "unsupported",
         "status": "unsupported",
     }
 
@@ -158,7 +157,7 @@ def test_validation_cli_writes_the_records_and_fails_on_a_failed_model(
 
     (record,) = run("--models", "cbramod")
     assert record["status"] == "verified"
-    (record,) = run("--models", "cbramod", "--training", "--train-modes", "qlora")
+    (record,) = run("--models", "eegnet", "--training", "--train-modes", "linear_probe")
     assert record["status"] == "unsupported"
 
     def unreachable(cls, repo_id, **kwargs):

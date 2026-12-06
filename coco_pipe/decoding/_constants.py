@@ -118,9 +118,7 @@ DependencyGroup = Literal[
     "torch",
     "mil",
     "braindecode",
-    "transformers",
     "peft",
-    "quant",
 ]
 """Optional dependency groups for lazy-loading and capability checking."""
 

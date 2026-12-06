@@ -616,7 +616,6 @@ class FoundationEmbeddingExtractor:
                 "mismatched-rate data and the embeddings will be unreliable.",
                 stacklevel=3,
             )
-        model_input = X
         resampled = self.resample and prepared.source_sfreq != prepared.target_sfreq
         if spec.expected_passband is not None:
             band = spec.expected_passband
@@ -644,11 +643,11 @@ class FoundationEmbeddingExtractor:
             )
         outputs, pooled = {}, {}
         if self.cache_embeddings:
-            embeddings = self._embed_windows_cached(model, model_input, prepared)
+            embeddings = self._embed_windows_cached(model, X, prepared)
         else:
             embeddings, outputs, pooled = self._embed_windows(
                 model,
-                model_input,
+                X,
                 token_metadata=token_metadata,
                 views=views,
                 poolings=self.extra_poolings,
@@ -718,7 +717,7 @@ class FoundationEmbeddingExtractor:
             "embedding_dtype": str(embeddings.dtype),
             "window_count": len(X),
             "window_n_times_original": int(X.shape[-1]),
-            "window_n_times_model": int(model_input.shape[-1]),
+            "window_n_times_model": int(prepared.model_n_times),
             "window_duration_seconds": float(
                 X.shape[-1] / float(signal_metadata.sfreq)
             ),
