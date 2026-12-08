@@ -19,6 +19,7 @@ from .artifacts import (
 )
 from .config import DEFAULT_EVAL_GROUP_COL, METHODS, parse_eval_specs
 from .core import DimReduction
+from .evaluation.basis import component_stability, projected_explained_variance
 from .evaluation.geometry import (
     moving_average,
     smooth_trajectory,
@@ -26,9 +27,12 @@ from .evaluation.geometry import (
     trajectory_auc_speed,
     trajectory_cohesion,
     trajectory_curvature,
+    trajectory_curve_summary,
+    trajectory_cv_separation_speed,
     trajectory_dispersion,
     trajectory_displacement,
     trajectory_distance_from_center,
+    trajectory_equal_n_separation_speed,
     trajectory_intra_spread,
     trajectory_jerk,
     trajectory_path_length,
@@ -134,6 +138,7 @@ __all__ = [
     "build_eval_request",
     "build_fit_request",
     "build_record",
+    "component_stability",
     "compute_coranking_matrix",
     "compute_mrre",
     "compute_velocity_fields",
@@ -150,6 +155,7 @@ __all__ = [
     "paired_condition_stats",
     "parse_eval_specs",
     "prepare_eval_inputs",
+    "projected_explained_variance",
     "run_eval",
     "run_fit",
     "run_fit_group",
@@ -163,9 +169,12 @@ __all__ = [
     "trajectory_auc_speed",
     "trajectory_cohesion",
     "trajectory_curvature",
+    "trajectory_curve_summary",
+    "trajectory_cv_separation_speed",
     "trajectory_dispersion",
     "trajectory_displacement",
     "trajectory_distance_from_center",
+    "trajectory_equal_n_separation_speed",
     "trajectory_intra_spread",
     "trajectory_jerk",
     "trajectory_path_length",

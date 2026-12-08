@@ -317,11 +317,11 @@ def resolve_device(device: str) -> str:
 def resolve_n_jobs(n_jobs: int) -> int:
     """Resolve ``n_jobs`` to a concrete positive integer.
 
-    ``-1`` maps to ``os.cpu_count()`` (minimum 1).  Any other value must
+    ``-1`` maps to ``joblib.cpu_count()``.  Any other value must
     already be a positive integer, or :class:`ValueError` is raised.
     """
     if n_jobs == -1:
-        return max(os.cpu_count() or 1, 1)
+        return joblib.cpu_count()
     if n_jobs < 1:
         raise ValueError("n_jobs must be -1 or a positive integer.")
     return n_jobs

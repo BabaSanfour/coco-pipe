@@ -473,3 +473,51 @@ and rank shifts.
    matched["abs_cosines"]       # |cos| in [0, 1]
    matched["signs"]             # +1.0 or -1.0 sign alignment
    matched["rank_shifts"]       # matched_indices - ref_indices
+
+---
+
+9. Component Stability (``component_stability``)
+------------------------------------------------
+
+:func:`~coco_pipe.dim_reduction.evaluation.basis.component_stability` (re-exported
+from :mod:`coco_pipe.dim_reduction`) applies
+:func:`~coco_pipe.dim_reduction.analysis.match_components` to a sequence of
+``(reference, candidate)`` loading pairs, such as leave-one-out or split-half
+refits. It stacks the per-pair match outputs along axis 0 and summarizes the
+absolute cosine similarity of each component by its median, 5th percentile, and
+minimum across pairs.
+
+.. code-block:: python
+
+   from coco_pipe.dim_reduction import component_stability
+
+   # pairs is a sequence of (reference, candidate) loading matrices
+   stab = component_stability(pairs, n_reference=4)
+   stab["abs_cosines"]          # (n_pairs, 4) |cos| per pair and component
+   stab["matched_indices"]      # (n_pairs, 4) matched candidate index
+   stab["rank_shifts"]          # (n_pairs, 4) matched_indices - ref_indices
+   stab["signs"]                # (n_pairs, 4) +1.0 or -1.0 sign alignment
+   stab["median_abs_cos"]       # (4,) median |cos| across pairs
+   stab["q05_abs_cos"]          # (4,) 5th percentile of |cos|
+   stab["min_abs_cos"]          # (4,) minimum |cos| across pairs
+
+---
+
+10. Projected Explained Variance (``projected_explained_variance``)
+-------------------------------------------------------------------
+
+:func:`~coco_pipe.dim_reduction.evaluation.basis.projected_explained_variance`
+(re-exported from :mod:`coco_pipe.dim_reduction`) computes the fraction of
+squared deviation of ``X`` around ``mean`` captured by each row of an
+orthonormal loading matrix ``components``. Leading axes of ``X`` are flattened
+into samples, and rows with any non-finite value are excluded. If no finite
+rows remain or the total squared deviation around ``mean`` is zero, the
+returned ratios are ``NaN``.
+
+.. code-block:: python
+
+   from coco_pipe.dim_reduction import projected_explained_variance
+
+   # X_new: (..., n_features), components: (k, n_features), mean: (n_features,)
+   ratios = projected_explained_variance(X_new, components, mean)
+   total_ratio = ratios.sum()   # total variance fraction captured by the basis
