@@ -75,6 +75,12 @@ per-trajectory values. They live in
      - Zero-phase Gaussian smoothing along the time axis (``sigma`` in time units).
    * - ``trajectory_turn_time``
      - Break-point latency from continuous two-segment piecewise-linear regression.
+   * - ``trajectory_curve_summary``
+     - Mean, peak, peak time, and trapezoidal area under a curve along time.
+   * - ``trajectory_equal_n_separation_speed``
+     - Equal-count subsampled pairwise centroid separation and smoothed condition speeds.
+   * - ``trajectory_cv_separation_speed``
+     - Cross-validated split-half squared centroid separation and squared condition speeds.
 
 .. code-block:: python
 
@@ -139,6 +145,54 @@ directly to :meth:`DimReduction.score`).
 - **Distributional**: when sample sizes are small and you want a
   distribution-aware metric.
 - **Margin**: when class boundaries matter more than centroid distance.
+
+3.2 Equal-count and cross-validated separation and speed
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When class trial counts differ, centroid distances and speeds estimated from
+class averages have higher noise variance in the smaller class. Two helpers in
+:mod:`coco_pipe.dim_reduction.evaluation.geometry` (re-exported from
+:mod:`coco_pipe.dim_reduction`) compute trial-count-matched and cross-validated
+estimates on ``(n_trials, n_times, n_dims)`` arrays:
+
+- :func:`~coco_pipe.dim_reduction.evaluation.geometry.trajectory_equal_n_separation_speed`
+  subsamples the larger class without replacement to match the smaller class
+  across ``n_draws`` draws, averaging unsmoothed centroid separation and
+  Gaussian-smoothed condition speeds. When both classes already have the same
+  count, it runs a single draw.
+- :func:`~coco_pipe.dim_reduction.evaluation.geometry.trajectory_cv_separation_speed`
+  splits each class into two disjoint trial halves ``n_splits`` times and
+  averages cross-half inner products of centroid differences and smoothed
+  velocities. Because noise from disjoint halves is uncorrelated, the expected
+  noise bias on squared norms is zero, and estimates can be negative. Classes
+  with fewer than two trials return ``NaN``.
+
+Use :func:`~coco_pipe.dim_reduction.evaluation.geometry.trajectory_curve_summary`
+to summarize a curve or batch of curves by mean, peak, peak time, and
+trapezoidal area under the curve; any non-finite row yields ``NaN``. To
+summarize a time window, slice the curve and time vector first.
+
+.. code-block:: python
+
+   from coco_pipe.dim_reduction import (
+       trajectory_curve_summary,
+       trajectory_cv_separation_speed,
+       trajectory_equal_n_separation_speed,
+   )
+
+   eq = trajectory_equal_n_separation_speed(
+       traj, labels, times, smooth_sigma=0.05, n_draws=50, random_state=0
+   )
+   cv = trajectory_cv_separation_speed(
+       traj, labels, times, smooth_sigma=0.05, n_splits=20, random_state=0
+   )
+
+   pair_eq = eq[("face", "scrambled")]    # keys: separation, speed_a, speed_b
+   pair_cv = cv[("face", "scrambled")]    # keys: separation_sq, speed_sq_a, speed_sq_b
+
+   mask = (times >= 0.1) & (times <= 0.5)
+   sep_summary = trajectory_curve_summary(pair_eq["separation"][mask], times[mask])
+   # {"mean": ..., "peak": ..., "peak_time": ..., "auc": ...}
 
 ---
 

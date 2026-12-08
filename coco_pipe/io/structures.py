@@ -625,28 +625,28 @@ class DataContainer:
 
         Parameters
         ----------
-        target : str or array-like
-            The target vector to balance against:
+        target : str, default='y'
+            The target variable to balance against:
 
-            - 'y': Uses `self.y`.
-            - Any other string: Looks for the variable in `self.coords`.
-            - Array-like: Direct labels to use.
-        method : str, default='auto'
+            - ``'y'``: Uses ``self.y``.
+            - Any other string: Looks for the variable in ``self.coords``.
+        strategy : {'undersample', 'oversample', 'auto'}, default='undersample'
             Balancing strategy:
 
-            - 'undersample': Downsample majority classes to match the minority
-              class frequency. Uses `self.ids` to ensure repeatability.
-            - 'oversample': Upsample minority classes (with replacement) to match
-              the majority frequency.
-            - 'auto': Heuristic choice. Uses undersampling if total size remains >
-              20% of original, else oversampling.
+            - ``'undersample'``: Downsample majority classes without replacement
+              to match the minority class frequency.
+            - ``'oversample'``: Upsample minority classes with replacement to
+              match the majority class frequency.
+            - ``'auto'``: Uses ``'undersample'`` if balanced size remains at
+              least 50% of the original sample (or unit) count, else
+              ``'oversample'``.
         covariates : list of str, optional
-            List of covariate names in `self.coords` to preserve distribution of.
-            If provided, the balancing is performed *within* strata defined by these
-            covariates.
+            List of covariate names in ``self.coords`` to preserve the
+            distribution of. If provided, balancing is performed within strata
+            defined by these covariates.
         random_state : int, default=42
-            Seed for the random number generator.
-            Change this value to produce different random subsets (e.g., for bagging).
+            Seed controlling random sampling. Change this value to produce
+            different random subsets (e.g., for repeated draws).
         groups : str or list of str, optional
             Coordinates whose combination makes one unit, e.g. ``"subject"`` or
             ``["subject", "condition"]``: units are sampled whole, with every row,
@@ -656,9 +656,7 @@ class DataContainer:
             Additional arguments passed to internal logic:
 
             - n_bins (int): Number of bins for continuous covariates (default 5).
-            - binning (str): 'quantile' (default) or 'uniform' binning.
-            - prefer_clean_rows (bool): If True, weighs sampling to prefer rows
-              with fewer NaNs/artifacts.
+            - binning (str): ``'quantile'`` (default) or ``'uniform'`` binning.
 
         Returns
         -------

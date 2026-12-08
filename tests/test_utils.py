@@ -156,10 +156,8 @@ def test_slug():
 
 
 def test_resolve_n_jobs():
-    import os
-
     # n_jobs = -1
-    assert resolve_n_jobs(-1) == max(os.cpu_count() or 1, 1)
+    assert resolve_n_jobs(-1) == joblib.cpu_count()
     # n_jobs >= 1
     assert resolve_n_jobs(4) == 4
     # ValueError on < 1 (except -1)

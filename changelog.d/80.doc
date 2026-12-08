@@ -1,0 +1,1 @@
+`DataContainer.balance` now documents the `strategy` parameter (default `'undersample'`), the accepted `target` values, and the 50% threshold for `strategy='auto'`.
