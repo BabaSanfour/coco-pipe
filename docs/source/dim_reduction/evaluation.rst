@@ -497,9 +497,8 @@ group array to a 2-D loading matrix:
 - :func:`~coco_pipe.dim_reduction.evaluation.basis.split_half_stability` draws
   ``n_splits`` random permutations of the ``n_groups >= 4`` groups, splits each
   at ``n_groups // 2``, averages each half in ``float64``, and refits both
-  halves. Without ``reference``, the two halves are matched directly. When
-  ``reference`` is passed, both halves are matched to ``reference`` first and
-  compared row-wise after sign alignment, so index ``i`` always tracks
+  halves. It matches both halves to ``reference``, aligns both to the reference
+  orientation, and compares halves row-wise so index ``i`` always tracks
   reference component ``i`` and ``matched_indices`` / ``rank_shifts`` have
   shape ``(n_splits, k, 2)``.
 
@@ -524,7 +523,7 @@ group array to a 2-D loading matrix:
    # Leave-one-group-out and reference-aligned split-half refits
    loo = leave_one_out_stability(group_data, fit_fn, ref_components, n_reference=4)
    sh = split_half_stability(
-       group_data, fit_fn, reference=ref_components, n_splits=200,
+       group_data, fit_fn, ref_components, n_splits=200,
        n_reference=4, random_state=0,
    )
    sh["matched_indices"]        # (200, 4, 2) half-1 and half-2 matches to ref

@@ -1929,71 +1929,6 @@ def test_leave_one_out_stability_exact_means_and_metrics():
         leave_one_out_stability(np.arange(4.0), fit_fn, ref)
 
 
-def test_split_half_stability_direct_mode_exact():
-    from coco_pipe.dim_reduction import split_half_stability as top_sh
-
-    assert top_sh is split_half_stability
-    X = np.array([[0.0], [2.0], [6.0], [16.0]], dtype=np.float32)
-    by_mean = {
-        1: np.eye(3),
-        11: _rot(0.8, 0.6),
-        3: np.eye(3),
-        9: _rot(0.96, 0.28),
-        4: np.eye(3),
-        8: np.diag([-1.0, 1.0, -1.0]),
-    }
-
-    def fit_fn(design: np.ndarray) -> np.ndarray:
-        assert design.dtype == np.float64
-        return by_mean[round(float(design[0]))]
-
-    res = split_half_stability(X, fit_fn, n_splits=6, random_state=7)
-    rng = np.random.default_rng(7)
-    exp_splits = np.array([rng.permutation(4) for _ in range(6)], dtype=np.int32)
-    assert res["splits"].dtype == np.int32
-    assert_array_equal(res["splits"], exp_splits)
-
-    pair_expected = {
-        frozenset({1, 11}): ([0.8, 0.8, 1.0], [1.0, 1.0, 1.0]),
-        frozenset({3, 9}): ([0.96, 0.96, 1.0], [1.0, 1.0, 1.0]),
-        frozenset({4, 8}): ([1.0, 1.0, 1.0], [-1.0, 1.0, -1.0]),
-    }
-    exp_cos, exp_signs = [], []
-    for perm in exp_splits:
-        key = frozenset(
-            {
-                round(float(X[perm[:2]].mean(dtype=np.float64))),
-                round(float(X[perm[2:]].mean(dtype=np.float64))),
-            }
-        )
-        c, s = pair_expected[key]
-        exp_cos.append(c)
-        exp_signs.append(s)
-    exp_cos_arr = np.array(exp_cos)
-    _close(res["abs_cosines"], exp_cos_arr)
-    assert_array_equal(res["matched_indices"], np.tile([0, 1, 2], (6, 1)))
-    assert_array_equal(res["rank_shifts"], np.zeros((6, 3), dtype=int))
-    assert_array_equal(res["signs"], exp_signs)
-    _close(res["median_abs_cos"], np.median(exp_cos_arr, axis=0))
-    _close(res["q05_abs_cos"], np.quantile(exp_cos_arr, 0.05, axis=0))
-    _close(res["min_abs_cos"], np.min(exp_cos_arr, axis=0))
-
-    trunc = split_half_stability(X, fit_fn, n_splits=6, n_reference=2, random_state=7)
-    _close(trunc["abs_cosines"], exp_cos_arr[:, :2])
-
-    # Odd n_groups=5 splits 2 vs 3 groups per half.
-    odd_X = np.array([[0.0], [1.0], [2.0], [3.0], [4.0]])
-    seen_means: list[float] = []
-
-    def odd_fit(design: np.ndarray) -> np.ndarray:
-        seen_means.append(float(design[0]))
-        return np.eye(2)
-
-    odd_res = split_half_stability(odd_X, odd_fit, n_splits=1, random_state=0)
-    p = odd_res["splits"][0]
-    _close(seen_means, [odd_X[p[:2]].mean(), odd_X[p[2:]].mean()])
-
-
 def test_split_half_stability_reference_aligned_exact():
     X = np.array([[0.0], [2.0], [6.0], [16.0]])
     ref = np.eye(3, 4)
@@ -2034,7 +1969,7 @@ def test_split_half_stability_reference_aligned_exact():
     def fit_fn(design: np.ndarray) -> np.ndarray:
         return by_mean[round(float(design[0]))]
 
-    res = split_half_stability(X, fit_fn, reference=ref, n_splits=12, random_state=3)
+    res = split_half_stability(X, fit_fn, ref, n_splits=12, random_state=3)
     exp_cos, exp_signs, exp_idx, exp_shifts = [], [], [], []
     for perm in res["splits"]:
         m1 = round(float(X[perm[:2]].mean()))
@@ -2063,17 +1998,18 @@ def test_split_half_stability_reference_aligned_exact():
     assert (res["signs"][:, 0] == -1.0).any()
 
     trunc = split_half_stability(
-        X, fit_fn, reference=ref, n_splits=4, n_reference=2, random_state=3
+        X, fit_fn, ref, n_splits=4, n_reference=2, random_state=3
     )
     assert trunc["matched_indices"].shape == (4, 2, 2)
     _close(trunc["abs_cosines"], exp_cos_arr[:4, :2])
 
+    np.testing.assert_raises(TypeError, split_half_stability, X, fit_fn)
     with pytest.raises(ValueError, match="n_groups >= 4"):
-        split_half_stability(X[:3], fit_fn, n_splits=2)
+        split_half_stability(X[:3], fit_fn, ref, n_splits=2)
     with pytest.raises(ValueError, match="n_groups >= 4"):
-        split_half_stability(np.arange(4.0), fit_fn, n_splits=2)
+        split_half_stability(np.arange(4.0), fit_fn, ref, n_splits=2)
     with pytest.raises(ValueError, match="`n_splits` must be >= 1"):
-        split_half_stability(X, fit_fn, n_splits=0)
+        split_half_stability(X, fit_fn, ref, n_splits=0)
 
 
 def test_window_mask_bounds_tolerance_and_validation():

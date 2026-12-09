@@ -204,8 +204,8 @@ def leave_one_out_stability(
 def split_half_stability(
     X: np.ndarray,
     fit_fn: Callable[[np.ndarray], np.ndarray],
+    reference: np.ndarray,
     *,
-    reference: np.ndarray | None = None,
     n_splits: int = 200,
     n_reference: int | None = None,
     random_state: int | None = 0,
@@ -214,11 +214,8 @@ def split_half_stability(
 
     Draws ``n_splits`` random permutations of the ``n_groups`` entries along
     axis 0 of ``X``, splits each permutation at ``n_groups // 2``, averages each
-    half in ``float64``, and fits candidate loadings with ``fit_fn``.
-
-    When ``reference`` is ``None``, the two halves are matched directly with
-    :func:`component_stability`. When ``reference`` is provided, both halves are
-    matched to ``reference`` via
+    half in ``float64``, and fits candidate loadings with ``fit_fn``. Both
+    halves are matched to ``reference`` via
     :func:`~coco_pipe.dim_reduction.analysis.match_components`, aligned to the
     reference orientation, and compared row-wise between halves so index ``i``
     always corresponds to reference component ``i``.
@@ -230,27 +227,26 @@ def split_half_stability(
     fit_fn : callable
         Callable taking one averaged array of shape ``X.shape[1:]`` and
         returning a 2-D component loading matrix ``(n_components, n_features)``.
-    reference : np.ndarray, optional
+    reference : np.ndarray
         Reference component loadings of shape ``(k_ref, n_features)`` used to
         align both halves before comparing them.
     n_splits : int, default=200
         Number of random split-half partitions (must be >= 1).
     n_reference : int, optional
-        Number of leading reference components to match (or leading rows of the
-        first half when ``reference is None``).
+        Number of leading reference components to match. Defaults to all rows
+        of ``reference``.
     random_state : int, optional
         Seed passed to :func:`numpy.random.default_rng`.
 
     Returns
     -------
     dict[str, np.ndarray]
-        Dictionary with ``abs_cosines`` ``(n_splits, k)``, ``signs``
-        ``(n_splits, k)``, ``median_abs_cos`` ``(k,)``, ``q05_abs_cos``
-        ``(k,)``, ``min_abs_cos`` ``(k,)``, and ``splits``
-        ``(n_splits, n_groups)`` (``int32``). When ``reference is None``,
-        ``matched_indices`` and ``rank_shifts`` have shape ``(n_splits, k)``;
-        when ``reference`` is given, they have shape ``(n_splits, k, 2)``
-        (``int64``) holding half 1 and half 2 matches to ``reference``.
+        Dictionary with ``abs_cosines`` ``(n_splits, k)``, ``matched_indices``
+        ``(n_splits, k, 2)`` (``int64``, half 1 and half 2 matches to
+        ``reference``), ``rank_shifts`` ``(n_splits, k, 2)`` (``int64``),
+        ``signs`` ``(n_splits, k)``, ``median_abs_cos`` ``(k,)``,
+        ``q05_abs_cos`` ``(k,)``, ``min_abs_cos`` ``(k,)``, and ``splits``
+        ``(n_splits, n_groups)`` (``int32``).
     """
     arr = np.asarray(X)
     if arr.ndim < 2 or arr.shape[0] < 4:
@@ -265,20 +261,6 @@ def split_half_stability(
     splits = np.array(
         [rng.permutation(n_groups) for _ in range(n_splits)], dtype=np.int32
     )
-
-    if reference is None:
-        out = component_stability(
-            (
-                (
-                    fit_fn(arr[perm[:half]].mean(axis=0, dtype=np.float64)),
-                    fit_fn(arr[perm[half:]].mean(axis=0, dtype=np.float64)),
-                )
-                for perm in splits
-            ),
-            n_reference=n_reference,
-        )
-        out["splits"] = splits
-        return out
 
     abs_cos_rows: list[np.ndarray] = []
     matched_rows: list[np.ndarray] = []
