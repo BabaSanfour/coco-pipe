@@ -664,6 +664,7 @@ class Experiment:
         feature_blocks: Sequence[Any]
         | Mapping[str, Sequence[int] | slice]
         | None = None,
+        X_extra: np.ndarray | Any | None = None,
     ) -> ExperimentResult:
         """
         Execute the complete decoding experiment pipeline.
@@ -704,6 +705,10 @@ class Experiment:
         feature_blocks : Sequence or Mapping, optional
             Per-feature block labels (length ``X.shape[1]``) or a mapping from
             block name to column indices/slices for per-block preprocessing.
+        X_extra : np.ndarray or DataContainer, optional
+            Extra observations scored by each outer fold's fitted estimator
+            before teardown; retrieve via
+            :meth:`ExperimentResult.get_extra_predictions`.
 
         Returns
         -------
@@ -741,6 +746,17 @@ class Experiment:
             raise ValueError("X is empty.")
         if len(y) != len(X):
             raise ValueError("Length mismatch between X and y.")
+        if X_extra is not None:
+            if hasattr(X_extra, "X"):
+                X_extra = X_extra.X
+            X_extra = np.asarray(X_extra)
+            if len(X_extra) == 0:
+                raise ValueError("X_extra is empty.")
+            if X_extra.ndim != X.ndim or X_extra.shape[1:] != X.shape[1:]:
+                raise ValueError(
+                    f"X_extra feature shape {X_extra.shape[1:]} does not match "
+                    f"X feature shape {X.shape[1:]}."
+                )
         if sample_weight is not None:
             if self.config.sample_weight is not None:
                 raise ValueError(
@@ -908,6 +924,7 @@ class Experiment:
                         spec=spec,
                         model_name=name,
                         sample_weight=sample_weight,
+                        X_extra=X_extra,
                     )
                     if offload_dir is not None:
                         self._offload_result(name, offload_dir)
@@ -977,6 +994,7 @@ class Experiment:
         spec: Any | None = None,
         model_name: str | None = None,
         sample_weight: np.ndarray | None = None,
+        X_extra: np.ndarray | None = None,
     ) -> dict[str, Any]:
         """Perform parallel cross-validation for a single estimator."""
         test_fold = None
@@ -1057,6 +1075,7 @@ class Experiment:
             "erasure_condition_column": erasure_col,
             "keep_test_embeddings": self.config.keep_test_embeddings,
             "return_estimator": self.config.return_estimator,
+            "X_extra": X_extra,
         }
 
         # 4. Execute CV (skip joblib wrapper when serial for low-latency in-memory runs)
