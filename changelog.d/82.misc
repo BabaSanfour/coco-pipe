@@ -1,0 +1,1 @@
+coco-pipe now requires ``mne-bids>=0.21``, which reads saved FIF epochs (``*_epo.fif``) with ``mne_bids.read_epochs_bids``: installing mne-bids from GitHub is no longer needed. The CI job that ran the saved-epoch tests on mne-bids ``main`` is removed; those tests now run in the normal test matrix.

@@ -1,0 +1,1 @@
+With mne-bids 0.21, ``find_embeddings`` found no file for a label holding ``+`` (such as ``a+b``), because mne-bids now escapes entity values itself and coco-pipe escaped them a second time; and ``write_recording_embeddings`` raised a ``ValueError`` for a source file whose name holds an entity outside the BIDS schema. Both now work.

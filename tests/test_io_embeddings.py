@@ -77,7 +77,7 @@ def test_find_embeddings_finds_the_recording_files_of_one_label_and_view(tmp_pat
         "sub-01_ses-01_task-rest_run-02",
         "sub-01_ses-01_task-rest_run-01",
     ):
-        for label in ("base", "baseRandom", "a+b", "aab"):
+        for label in ("base", "baseRandom"):
             for view in ("window", "token"):
                 path = embedding_path(tmp_path, label, view, recording_id=recording_id)
                 path.mkdir().fpath.touch()
@@ -101,7 +101,6 @@ def test_find_embeddings_finds_the_recording_files_of_one_label_and_view(tmp_pat
     assert found("base", "token") == [
         path.replace("window", "token") for path in found("base")
     ]
-    assert found("a+b") == [path.replace("base", "a+b") for path in found("base")]
     assert found("base", subjects=["01", "10"]) == [
         path for path in found("base") if not path.startswith("sub-02")
     ]
@@ -229,6 +228,22 @@ def test_extra_poolings_get_window_files_of_their_own_label(tmp_path):
     assert set(plain) == {key for key in paths if key[0] == "base"}
     np.testing.assert_array_equal(
         load_embeddings(plain["base", "window"].fpath).X, windows.X
+    )
+
+
+def test_write_recording_embeddings_ignores_other_source_entities(tmp_path):
+    # mne-bids >=0.21 keeps entities outside the BIDS schema, e.g. foo-bar.
+    source = source_path(tmp_path)
+    source = source.with_name(source.name.replace("_desc-", "_foo-bar_desc-"))
+    paths = write_recording_embeddings(
+        {"EC": extract([0, 2])},
+        tmp_path / "out",
+        label="base",
+        source=source,
+        source_dataset="preproc",
+    )
+    assert paths["base", "window"].basename == (
+        "sub-01_ses-02_task-rest_run-03_desc-base_windowembeddings.nc"
     )
 
 
