@@ -476,8 +476,8 @@ and rank shifts.
 
 ---
 
-9. Component Stability (``component_stability``)
-------------------------------------------------
+9. Component Stability (``component_stability``, ``leave_one_out_stability``, ``split_half_stability``)
+-------------------------------------------------------------------------------------------------------
 
 :func:`~coco_pipe.dim_reduction.evaluation.basis.component_stability` (re-exported
 from :mod:`coco_pipe.dim_reduction`) applies
@@ -487,11 +487,31 @@ refits. It stacks the per-pair match outputs along axis 0 and summarizes the
 absolute cosine similarity of each component by its median, 5th percentile, and
 minimum across pairs.
 
+Two refit drivers wrap the resampling loops over a per-group array ``X`` of
+shape ``(n_groups, ...)`` and a callable ``fit_fn`` that maps one averaged
+group array to a 2-D loading matrix:
+
+- :func:`~coco_pipe.dim_reduction.evaluation.basis.leave_one_out_stability`
+  averages all groups except ``i`` in ``float64`` for each ``i``
+  (``n_groups >= 3``) and matches each refit against ``reference``.
+- :func:`~coco_pipe.dim_reduction.evaluation.basis.split_half_stability` draws
+  ``n_splits`` random permutations of the ``n_groups >= 4`` groups, splits each
+  at ``n_groups // 2``, averages each half in ``float64``, and refits both
+  halves. Without ``reference``, the two halves are matched directly. When
+  ``reference`` is passed, both halves are matched to ``reference`` first and
+  compared row-wise after sign alignment, so index ``i`` always tracks
+  reference component ``i`` and ``matched_indices`` / ``rank_shifts`` have
+  shape ``(n_splits, k, 2)``.
+
 .. code-block:: python
 
-   from coco_pipe.dim_reduction import component_stability
+   from coco_pipe.dim_reduction import (
+       component_stability,
+       leave_one_out_stability,
+       split_half_stability,
+   )
 
-   # pairs is a sequence of (reference, candidate) loading matrices
+   # Direct pair aggregation
    stab = component_stability(pairs, n_reference=4)
    stab["abs_cosines"]          # (n_pairs, 4) |cos| per pair and component
    stab["matched_indices"]      # (n_pairs, 4) matched candidate index
@@ -501,23 +521,43 @@ minimum across pairs.
    stab["q05_abs_cos"]          # (4,) 5th percentile of |cos|
    stab["min_abs_cos"]          # (4,) minimum |cos| across pairs
 
+   # Leave-one-group-out and reference-aligned split-half refits
+   loo = leave_one_out_stability(group_data, fit_fn, ref_components, n_reference=4)
+   sh = split_half_stability(
+       group_data, fit_fn, reference=ref_components, n_splits=200,
+       n_reference=4, random_state=0,
+   )
+   sh["matched_indices"]        # (200, 4, 2) half-1 and half-2 matches to ref
+   sh["splits"]                 # (200, n_groups) int32 group permutations
+
 ---
 
-10. Projected Explained Variance (``projected_explained_variance``)
--------------------------------------------------------------------
+10. Basis Projection and Explained Variance (``project_basis``, ``projected_explained_variance``)
+-------------------------------------------------------------------------------------------------
 
+:func:`~coco_pipe.dim_reduction.evaluation.basis.project_basis` and
 :func:`~coco_pipe.dim_reduction.evaluation.basis.projected_explained_variance`
-(re-exported from :mod:`coco_pipe.dim_reduction`) computes the fraction of
-squared deviation of ``X`` around ``mean`` captured by each row of an
-orthonormal loading matrix ``components``. Leading axes of ``X`` are flattened
-into samples, and rows with any non-finite value are excluded. If no finite
-rows remain or the total squared deviation around ``mean`` is zero, the
-returned ratios are ``NaN``.
+(both re-exported from :mod:`coco_pipe.dim_reduction`) operate on arrays ``X``
+of shape ``(..., n_features)``, a loading matrix ``components`` of shape
+``(n_components, n_features)``, and a center vector ``mean`` of shape
+``(n_features,)``.
+
+- :func:`~coco_pipe.dim_reduction.evaluation.basis.project_basis` computes
+  ``(X - mean) @ components.T`` while preserving floating dtype (``float32``
+  stays ``float32``; non-floating inputs promote to ``float64``). Any
+  trailing-axis row containing ``NaN`` or ``±inf`` yields all ``NaN`` in the
+  projected output.
+- :func:`~coco_pipe.dim_reduction.evaluation.basis.projected_explained_variance`
+  flattens leading axes of ``X``, excludes non-finite rows, and returns the
+  fraction of squared deviation around ``mean`` captured by each orthonormal
+  basis row (or ``NaN`` when no finite rows remain or total squared deviation
+  is zero).
 
 .. code-block:: python
 
-   from coco_pipe.dim_reduction import projected_explained_variance
+   from coco_pipe.dim_reduction import project_basis, projected_explained_variance
 
    # X_new: (..., n_features), components: (k, n_features), mean: (n_features,)
+   scores = project_basis(X_new, components, mean)         # (..., k)
    ratios = projected_explained_variance(X_new, components, mean)
    total_ratio = ratios.sum()   # total variance fraction captured by the basis

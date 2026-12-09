@@ -1,4 +1,10 @@
-from .basis import component_stability, projected_explained_variance
+from .basis import (
+    component_stability,
+    leave_one_out_stability,
+    project_basis,
+    projected_explained_variance,
+    split_half_stability,
+)
 from .core import MethodSelector
 from .geometry import (
     moving_average,
@@ -36,6 +42,7 @@ from .stats import (
     paired_condition_stats,
     permutation_familywise_separation_auc,
     permutation_null_separation_auc,
+    window_mask,
 )
 from .velocity import compute_velocity_fields
 
@@ -51,13 +58,16 @@ __all__ = [
     "continuity",
     "grouped_condition_stats",
     "lcmc",
+    "leave_one_out_stability",
     "moving_average",
     "paired_condition_stats",
     "permutation_familywise_separation_auc",
     "permutation_null_separation_auc",
+    "project_basis",
     "projected_explained_variance",
     "shepard_diagram_data",
     "smooth_trajectory",
+    "split_half_stability",
     "trajectory_acceleration",
     "trajectory_auc_speed",
     "trajectory_cohesion",
@@ -77,4 +87,5 @@ __all__ = [
     "trajectory_turn_time",
     "trajectory_turning_angle",
     "trustworthiness",
+    "window_mask",
 ]

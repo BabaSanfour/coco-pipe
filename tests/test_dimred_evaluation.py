@@ -19,10 +19,13 @@ from coco_pipe.dim_reduction.evaluation import (
     compute_velocity_fields,
     continuity,
     lcmc,
+    leave_one_out_stability,
     moving_average,
+    project_basis,
     projected_explained_variance,
     shepard_diagram_data,
     smooth_trajectory,
+    split_half_stability,
     trajectory_acceleration,
     trajectory_curvature,
     trajectory_curve_summary,
@@ -36,6 +39,7 @@ from coco_pipe.dim_reduction.evaluation import (
     trajectory_tortuosity,
     trajectory_turning_angle,
     trustworthiness,
+    window_mask,
 )
 from coco_pipe.dim_reduction.evaluation.core import (
     SEPARATION_LOGREG_BALANCED_ACCURACY,
@@ -1817,3 +1821,286 @@ def test_trajectory_cv_separation_speed_single_trial_nan():
     ab = trajectory_cv_separation_speed(_CV_TRAJ[1:], _CV_Y[1:], _EQ_T)[("A", "B")]
     _close(ab["separation_sq"], [np.nan] * 3)
     _close([ab["speed_sq_a"], ab["speed_sq_b"]], [[np.nan, np.nan], [0.0, 8.0]])
+
+
+def test_project_basis_exact_nd_and_nonfinite_rows():
+    w, orth = _EV_BASIS[:2], _EV_BASIS[2]
+    x0 = _EV_MU + 3.0 * w[0] - 4.0 * w[1] + 5.0 * orth
+    x1 = _EV_MU - 2.0 * w[0] + 7.0 * w[1]
+
+    _close(project_basis(x0, w, _EV_MU), [3.0, -4.0])
+    _close(project_basis([1.0, np.nan, 0.0, 0.0], w, _EV_MU), [np.nan, np.nan])
+
+    X_2d = np.array(
+        [x0, [np.nan, 2, -1, 4], [1, np.inf, -1, 4], [1, 2, -np.inf, 4], x1]
+    )
+    _close(
+        project_basis(X_2d, w, _EV_MU),
+        [
+            [3.0, -4.0],
+            [np.nan, np.nan],
+            [np.nan, np.nan],
+            [np.nan, np.nan],
+            [-2.0, 7.0],
+        ],
+    )
+
+    X_3d = np.array([[x0, x1], [[1.0, 2.0, np.nan, 4.0], x0]])
+    _close(
+        project_basis(X_3d, w, _EV_MU),
+        [[[3.0, -4.0], [-2.0, 7.0]], [[np.nan, np.nan], [3.0, -4.0]]],
+    )
+    _close(project_basis(np.full((2, 4), np.nan), w, _EV_MU), np.full((2, 2), np.nan))
+    empty = project_basis(np.empty((0, 4)), w, _EV_MU)
+    assert empty.shape == (0, 2)
+
+
+def test_project_basis_dtype_preservation_and_validation():
+    from coco_pipe.dim_reduction import project_basis as top_project_basis
+
+    assert top_project_basis is project_basis
+    w = _EV_BASIS[:2]
+    x0 = _EV_MU + 3.0 * w[0] - 4.0 * w[1]
+    x1 = _EV_MU - 2.0 * w[0] + 7.0 * w[1]
+
+    out_f32 = project_basis(np.array([x0, x1], dtype=np.float32), w, _EV_MU)
+    assert out_f32.dtype == np.float32
+    assert_allclose(out_f32, [[3.0, -4.0], [-2.0, 7.0]], rtol=0, atol=1e-5)
+
+    out_f32_nan = project_basis(
+        np.array([x0, [np.nan, 0.0, 0.0, 0.0]], dtype=np.float32), w, _EV_MU
+    )
+    assert out_f32_nan.dtype == np.float32
+    assert_allclose(
+        out_f32_nan, [[3.0, -4.0], [np.nan, np.nan]], rtol=0, atol=1e-5, equal_nan=True
+    )
+
+    out_int = project_basis(
+        np.array([[4, 6, -1, 4], [1, 2, 2, 0]], dtype=np.int64), w, _EV_MU
+    )
+    assert out_int.dtype == np.float64
+    _close(out_int, [[5.0, 0.0], [0.0, 5.0]])
+
+    for args in (
+        (np.zeros((2, 4)), np.zeros(4), _EV_MU),
+        (np.zeros((2, 4)), np.empty((0, 4)), _EV_MU),
+        (np.zeros((2, 4)), w, np.zeros(3)),
+        (np.array(1.0), w, _EV_MU),
+        (np.zeros((2, 3)), w, _EV_MU),
+    ):
+        with pytest.raises(ValueError):
+            project_basis(*args)
+
+
+def test_leave_one_out_stability_exact_means_and_metrics():
+    from coco_pipe.dim_reduction import leave_one_out_stability as top_loo
+
+    assert top_loo is leave_one_out_stability
+    X = np.array([[0.0, 0.0], [3.0, 0.0], [6.0, 0.0], [9.0, 0.0]], dtype=np.float32)
+    ref = np.eye(3)
+    c2 = np.diag([1.0, 1.0, -1.0]) @ _rot(0.9, np.sqrt(1.0 - 0.9**2))
+    swap = np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]], float)
+    by_mean = {6: _rot(0.8, 0.6), 5: _rot(0.96, -0.28), 4: c2, 3: swap}
+    seen: list[np.ndarray] = []
+
+    def fit_fn(design: np.ndarray) -> np.ndarray:
+        assert design.dtype == np.float64
+        seen.append(design.copy())
+        return by_mean[round(float(design[0]))]
+
+    res = leave_one_out_stability(X, fit_fn, ref)
+    _close(seen, [[6.0, 0.0], [5.0, 0.0], [4.0, 0.0], [3.0, 0.0]])
+    _close(
+        res["abs_cosines"],
+        [[0.8, 0.8, 1.0], [0.96, 0.96, 1.0], [0.9, 0.9, 1.0], [1.0, 1.0, 1.0]],
+    )
+    assert_array_equal(res["matched_indices"], [[0, 1, 2]] * 3 + [[1, 2, 0]])
+    assert_array_equal(res["rank_shifts"], [[0, 0, 0]] * 3 + [[1, 1, -2]])
+    assert_array_equal(res["signs"], [[1, 1, 1], [1, 1, 1], [1, 1, -1], [-1, -1, 1]])
+    for key, val in (("min", 0.8), ("q05", 0.815), ("median", 0.93)):
+        _close(res[f"{key}_abs_cos"], [val, val, 1.0])
+
+    trunc = leave_one_out_stability(X, fit_fn, ref, n_reference=2)
+    _close(trunc["abs_cosines"], res["abs_cosines"][:, :2])
+
+    with pytest.raises(ValueError, match="n_groups >= 3"):
+        leave_one_out_stability(X[:2], fit_fn, ref)
+    with pytest.raises(ValueError, match="n_groups >= 3"):
+        leave_one_out_stability(np.arange(4.0), fit_fn, ref)
+
+
+def test_split_half_stability_direct_mode_exact():
+    from coco_pipe.dim_reduction import split_half_stability as top_sh
+
+    assert top_sh is split_half_stability
+    X = np.array([[0.0], [2.0], [6.0], [16.0]], dtype=np.float32)
+    by_mean = {
+        1: np.eye(3),
+        11: _rot(0.8, 0.6),
+        3: np.eye(3),
+        9: _rot(0.96, 0.28),
+        4: np.eye(3),
+        8: np.diag([-1.0, 1.0, -1.0]),
+    }
+
+    def fit_fn(design: np.ndarray) -> np.ndarray:
+        assert design.dtype == np.float64
+        return by_mean[round(float(design[0]))]
+
+    res = split_half_stability(X, fit_fn, n_splits=6, random_state=7)
+    rng = np.random.default_rng(7)
+    exp_splits = np.array([rng.permutation(4) for _ in range(6)], dtype=np.int32)
+    assert res["splits"].dtype == np.int32
+    assert_array_equal(res["splits"], exp_splits)
+
+    pair_expected = {
+        frozenset({1, 11}): ([0.8, 0.8, 1.0], [1.0, 1.0, 1.0]),
+        frozenset({3, 9}): ([0.96, 0.96, 1.0], [1.0, 1.0, 1.0]),
+        frozenset({4, 8}): ([1.0, 1.0, 1.0], [-1.0, 1.0, -1.0]),
+    }
+    exp_cos, exp_signs = [], []
+    for perm in exp_splits:
+        key = frozenset(
+            {
+                round(float(X[perm[:2]].mean(dtype=np.float64))),
+                round(float(X[perm[2:]].mean(dtype=np.float64))),
+            }
+        )
+        c, s = pair_expected[key]
+        exp_cos.append(c)
+        exp_signs.append(s)
+    exp_cos_arr = np.array(exp_cos)
+    _close(res["abs_cosines"], exp_cos_arr)
+    assert_array_equal(res["matched_indices"], np.tile([0, 1, 2], (6, 1)))
+    assert_array_equal(res["rank_shifts"], np.zeros((6, 3), dtype=int))
+    assert_array_equal(res["signs"], exp_signs)
+    _close(res["median_abs_cos"], np.median(exp_cos_arr, axis=0))
+    _close(res["q05_abs_cos"], np.quantile(exp_cos_arr, 0.05, axis=0))
+    _close(res["min_abs_cos"], np.min(exp_cos_arr, axis=0))
+
+    trunc = split_half_stability(X, fit_fn, n_splits=6, n_reference=2, random_state=7)
+    _close(trunc["abs_cosines"], exp_cos_arr[:, :2])
+
+    # Odd n_groups=5 splits 2 vs 3 groups per half.
+    odd_X = np.array([[0.0], [1.0], [2.0], [3.0], [4.0]])
+    seen_means: list[float] = []
+
+    def odd_fit(design: np.ndarray) -> np.ndarray:
+        seen_means.append(float(design[0]))
+        return np.eye(2)
+
+    odd_res = split_half_stability(odd_X, odd_fit, n_splits=1, random_state=0)
+    p = odd_res["splits"][0]
+    _close(seen_means, [odd_X[p[:2]].mean(), odd_X[p[2:]].mean()])
+
+
+def test_split_half_stability_reference_aligned_exact():
+    X = np.array([[0.0], [2.0], [6.0], [16.0]])
+    ref = np.eye(3, 4)
+
+    # {1, 11}: non-unit rows, permuted indices, aligned dot = [+0.28, +0.28, +1.0]
+    # {3, 9}: both halves positively aligned to ref[0], yet dot = -0.28 (sign -1.0)
+    # {4, 8}: swapped component order in both halves, aligned dot = [1, 1, 1]
+    by_mean = {
+        1: 2.0
+        * np.array([[0.0, 0.0, 1.0, 0.0], [0.8, 0.6, 0.0, 0.0], [-0.6, 0.8, 0.0, 0.0]]),
+        11: 3.0
+        * np.array(
+            [[-0.8, 0.6, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0], [0.6, 0.8, 0.0, 0.0]]
+        ),
+        3: np.array([[0.6, 0.0, 0.0, 0.8], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]),
+        9: np.array(
+            [[0.0, 0.0, -1.0, 0.0], [-0.6, 0.0, 0.0, 0.8], [0.0, 1.0, 0.0, 0.0]]
+        ),
+        4: np.array([[0.0, 1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]),
+        8: np.array(
+            [[0.0, 0.0, 1.0, 0.0], [0.0, -1.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0]]
+        ),
+    }
+    match_by_mean = {
+        1: ([1, 2, 0], [1, 1, -2]),
+        11: ([0, 2, 1], [0, 1, -1]),
+        3: ([0, 1, 2], [0, 0, 0]),
+        9: ([1, 2, 0], [1, 1, -2]),
+        4: ([1, 0, 2], [1, -1, 0]),
+        8: ([2, 1, 0], [2, 0, -2]),
+    }
+    pair_dot = {
+        frozenset({1, 11}): ([0.28, 0.28, 1.0], [1.0, 1.0, 1.0]),
+        frozenset({3, 9}): ([0.28, 1.0, 1.0], [-1.0, 1.0, 1.0]),
+        frozenset({4, 8}): ([1.0, 1.0, 1.0], [1.0, 1.0, 1.0]),
+    }
+
+    def fit_fn(design: np.ndarray) -> np.ndarray:
+        return by_mean[round(float(design[0]))]
+
+    res = split_half_stability(X, fit_fn, reference=ref, n_splits=12, random_state=3)
+    exp_cos, exp_signs, exp_idx, exp_shifts = [], [], [], []
+    for perm in res["splits"]:
+        m1 = round(float(X[perm[:2]].mean()))
+        m2 = round(float(X[perm[2:]].mean()))
+        c, s = pair_dot[frozenset({m1, m2})]
+        exp_cos.append(c)
+        exp_signs.append(s)
+        exp_idx.append(np.stack([match_by_mean[m1][0], match_by_mean[m2][0]], axis=-1))
+        exp_shifts.append(
+            np.stack([match_by_mean[m1][1], match_by_mean[m2][1]], axis=-1)
+        )
+
+    exp_cos_arr = np.array(exp_cos)
+    assert res["matched_indices"].shape == (12, 3, 2)
+    assert res["matched_indices"].dtype == np.int64
+    assert res["rank_shifts"].shape == (12, 3, 2)
+    assert res["rank_shifts"].dtype == np.int64
+    assert res["splits"].dtype == np.int32
+    _close(res["abs_cosines"], exp_cos_arr)
+    assert_array_equal(res["signs"], exp_signs)
+    assert_array_equal(res["matched_indices"], exp_idx)
+    assert_array_equal(res["rank_shifts"], exp_shifts)
+    _close(res["median_abs_cos"], np.median(exp_cos_arr, axis=0))
+    _close(res["q05_abs_cos"], np.quantile(exp_cos_arr, 0.05, axis=0))
+    _close(res["min_abs_cos"], np.min(exp_cos_arr, axis=0))
+    assert (res["signs"][:, 0] == -1.0).any()
+
+    trunc = split_half_stability(
+        X, fit_fn, reference=ref, n_splits=4, n_reference=2, random_state=3
+    )
+    assert trunc["matched_indices"].shape == (4, 2, 2)
+    _close(trunc["abs_cosines"], exp_cos_arr[:4, :2])
+
+    with pytest.raises(ValueError, match="n_groups >= 4"):
+        split_half_stability(X[:3], fit_fn, n_splits=2)
+    with pytest.raises(ValueError, match="n_groups >= 4"):
+        split_half_stability(np.arange(4.0), fit_fn, n_splits=2)
+    with pytest.raises(ValueError, match="`n_splits` must be >= 1"):
+        split_half_stability(X, fit_fn, n_splits=0)
+
+
+def test_window_mask_bounds_tolerance_and_validation():
+    from coco_pipe.dim_reduction import window_mask as top_window_mask
+
+    assert top_window_mask is window_mask
+    times = np.array([0.0, 0.1, 0.2, 0.3, 0.4])
+    assert_array_equal(window_mask(times, None), [True, True, True, True, True])
+    assert_array_equal(window_mask(times, (0.1, 0.3)), [False, True, True, True, False])
+
+    noisy = np.array([0.099999, 0.1, 0.3, 0.300001])
+    assert_array_equal(window_mask(noisy, (0.1, 0.3)), [False, True, True, False])
+    assert_array_equal(
+        window_mask(noisy, (0.1, 0.3), tol=1e-5), [True, True, True, True]
+    )
+
+    grid = np.array([[0.0, 0.2], [0.4, 0.6]])
+    assert_array_equal(window_mask(grid, None), np.ones((2, 2), dtype=bool))
+    assert_array_equal(window_mask(grid, (0.1, 0.5)), [[False, True], [True, False]])
+
+    with pytest.raises(ValueError, match="`tol`"):
+        window_mask(times, (0.1, 0.3), tol=-1e-6)
+    with pytest.raises(ValueError, match="`tol`"):
+        window_mask(times, (0.1, 0.3), tol=np.nan)
+    with pytest.raises(ValueError, match="tmin <= tmax"):
+        window_mask(times, (0.3, 0.1))
+    with pytest.raises(ValueError, match="tmin <= tmax"):
+        window_mask(times, (np.nan, 0.3))
+    with pytest.raises(ValueError, match="pair"):
+        window_mask(times, (0.1,))  # type: ignore[arg-type]
