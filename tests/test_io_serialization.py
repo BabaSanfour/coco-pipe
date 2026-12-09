@@ -35,6 +35,9 @@ def test_writers_of_one_file_do_not_share_a_temporary_file(tmp_path):
             second.write_text("second", encoding="utf-8")
         assert path.read_text(encoding="utf-8") == "second"
     assert path.read_text(encoding="utf-8") == "first"
+    with atomic_path(str(path)) as as_str:
+        as_str.write_text("from-str", encoding="utf-8")
+    assert path.read_text(encoding="utf-8") == "from-str"
     assert [p.name for p in tmp_path.iterdir()] == [path.name]
 
 

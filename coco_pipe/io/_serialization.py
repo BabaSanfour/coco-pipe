@@ -120,7 +120,6 @@ def atomic_path(path: Path | str) -> Iterator[Path]:
     ``path`` is left as it was.
     """
     target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
     try:
         yield tmp
