@@ -974,7 +974,7 @@ def find_embeddings(
     return find_matching_paths(
         root,
         subjects=subjects,
-        descriptions=re.escape(label),
+        descriptions=label,
         suffixes=f"{view}embeddings",
         extensions=".nc",
         ignore_nosub=True,

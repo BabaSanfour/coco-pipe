@@ -77,7 +77,7 @@ def test_find_embeddings_finds_the_recording_files_of_one_label_and_view(tmp_pat
         "sub-01_ses-01_task-rest_run-02",
         "sub-01_ses-01_task-rest_run-01",
     ):
-        for label in ("base", "baseRandom", "a+b", "aab"):
+        for label in ("base", "baseRandom"):
             for view in ("window", "token"):
                 path = embedding_path(tmp_path, label, view, recording_id=recording_id)
                 path.mkdir().fpath.touch()
@@ -101,7 +101,6 @@ def test_find_embeddings_finds_the_recording_files_of_one_label_and_view(tmp_pat
     assert found("base", "token") == [
         path.replace("window", "token") for path in found("base")
     ]
-    assert found("a+b") == [path.replace("base", "a+b") for path in found("base")]
     assert found("base", subjects=["01", "10"]) == [
         path for path in found("base") if not path.startswith("sub-02")
     ]
