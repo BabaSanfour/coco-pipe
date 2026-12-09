@@ -171,11 +171,31 @@ def import_optional_dependency(
         ) from exc
 
 
-def get_git_revision_hash(cwd: str | os.PathLike[str] | None = None) -> str:
-    """Return the current short git hash, or ``"Unknown"`` when unavailable."""
+def get_git_revision_hash(
+    cwd: str | os.PathLike[str] | None = None,
+    *,
+    short: bool = True,
+) -> str:
+    """Return the current git commit hash, or ``"Unknown"`` when unavailable.
+
+    Parameters
+    ----------
+    cwd : path-like, optional
+        Working directory in which to query git. Defaults to the current
+        working directory.
+    short : bool, default=True
+        Return the abbreviated hash (``git rev-parse --short HEAD``) when
+        ``True``, or the full 40-character hash (``git rev-parse HEAD``) when
+        ``False``.
+    """
+    cmd = (
+        ["git", "rev-parse", "--short", "HEAD"]
+        if short
+        else ["git", "rev-parse", "HEAD"]
+    )
     try:
         result = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
+            cmd,
             capture_output=True,
             text=True,
             timeout=1,
@@ -193,6 +213,29 @@ def get_git_revision_hash(cwd: str | os.PathLike[str] | None = None) -> str:
         # Gracefully fallback to "Unknown" if git is unavailable or fails
         pass
     return "Unknown"
+
+
+def _is_git_dirty(cwd: str | os.PathLike[str] | None = None) -> bool | None:
+    """Return whether tracked files have uncommitted changes, or ``None``."""
+    try:
+        result = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            cwd=cwd,
+            check=False,
+        )
+        if result.returncode == 0:
+            return bool(result.stdout.strip())
+    except (
+        FileNotFoundError,
+        NotADirectoryError,
+        PermissionError,
+        subprocess.TimeoutExpired,
+    ):
+        return None
+    return None
 
 
 def get_package_version(package_name: str) -> str:
@@ -230,12 +273,15 @@ def get_package_version_with_commit(package_name: str) -> str:
 def _collect_environment_info(
     cwd: str | os.PathLike[str] | None,
     packages: Mapping[str, str],
+    *,
+    short_hash: bool = True,
 ) -> dict[str, Any]:
     return {
         "os_platform": platform.platform(),
         "python_version": platform.python_version(),
         "command": shlex.join(sys.argv),
-        "git_hash": get_git_revision_hash(cwd=cwd),
+        "git_hash": get_git_revision_hash(cwd=cwd, short=short_hash),
+        "git_dirty": _is_git_dirty(cwd=cwd),
         "coco_pipe_version": get_package_version_with_commit("coco-pipe"),
         "versions": {
             label: get_package_version_with_commit(distribution)
@@ -244,20 +290,48 @@ def _collect_environment_info(
     }
 
 
-@functools.lru_cache(maxsize=1)
-def _cached_default_environment_info() -> dict[str, Any]:
-    return _collect_environment_info(cwd=None, packages=PACKAGE_VERSIONS)
+@functools.lru_cache(maxsize=2)
+def _cached_default_environment_info(short_hash: bool) -> dict[str, Any]:
+    return _collect_environment_info(
+        cwd=None, packages=PACKAGE_VERSIONS, short_hash=short_hash
+    )
 
 
 def get_environment_info(
     cwd: str | os.PathLike[str] | None = None,
     packages: Mapping[str, str] | None = None,
+    *,
+    short_hash: bool = True,
 ) -> dict[str, Any]:
-    """Capture runtime provenance metadata for reports and experiment results."""
+    """Capture runtime provenance metadata for reports and experiment results.
+
+    Parameters
+    ----------
+    cwd : path-like, optional
+        Directory queried for ``git_hash`` and ``git_dirty``. Defaults to the
+        current working directory.
+    packages : mapping of str to str, optional
+        Mapping ``{label: distribution_name}`` reported under ``versions``.
+        Defaults to :data:`PACKAGE_VERSIONS`.
+    short_hash : bool, default=True
+        Forwarded to :func:`get_git_revision_hash` as ``short``.
+
+    Returns
+    -------
+    dict[str, Any]
+        Provenance dictionary containing ``timestamp_utc``, ``os_platform``,
+        ``python_version``, ``command``, ``git_hash``, ``git_dirty`` (``bool``
+        when ``cwd`` is inside a git repository, else ``None``),
+        ``coco_pipe_version``, and ``versions``.
+    """
     if cwd is None and packages is None:
-        base = _cached_default_environment_info()
+        base = _cached_default_environment_info(bool(short_hash))
     else:
-        base = _collect_environment_info(cwd=cwd, packages=packages or PACKAGE_VERSIONS)
+        base = _collect_environment_info(
+            cwd=cwd,
+            packages=packages or PACKAGE_VERSIONS,
+            short_hash=short_hash,
+        )
     return {
         "timestamp_utc": dt.datetime.now(dt.UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
         **base,

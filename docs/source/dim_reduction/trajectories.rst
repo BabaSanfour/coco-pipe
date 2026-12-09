@@ -170,7 +170,9 @@ estimates on ``(n_trials, n_times, n_dims)`` arrays:
 Use :func:`~coco_pipe.dim_reduction.evaluation.geometry.trajectory_curve_summary`
 to summarize a curve or batch of curves by mean, peak, peak time, and
 trapezoidal area under the curve; any non-finite row yields ``NaN``. To
-summarize a time window, slice the curve and time vector first.
+summarize a time window, slice the curve and time vector first with
+:func:`~coco_pipe.dim_reduction.evaluation.stats.window_mask` (which accepts
+``None`` to keep all samples and an optional boundary tolerance ``tol``).
 
 .. code-block:: python
 
@@ -178,6 +180,7 @@ summarize a time window, slice the curve and time vector first.
        trajectory_curve_summary,
        trajectory_cv_separation_speed,
        trajectory_equal_n_separation_speed,
+       window_mask,
    )
 
    eq = trajectory_equal_n_separation_speed(
@@ -190,7 +193,7 @@ summarize a time window, slice the curve and time vector first.
    pair_eq = eq[("face", "scrambled")]    # keys: separation, speed_a, speed_b
    pair_cv = cv[("face", "scrambled")]    # keys: separation_sq, speed_sq_a, speed_sq_b
 
-   mask = (times >= 0.1) & (times <= 0.5)
+   mask = window_mask(times, (0.1, 0.5), tol=1e-9)
    sep_summary = trajectory_curve_summary(pair_eq["separation"][mask], times[mask])
    # {"mean": ..., "peak": ..., "peak_time": ..., "auc": ...}
 

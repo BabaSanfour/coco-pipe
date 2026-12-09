@@ -1,4 +1,5 @@
 import json
+import subprocess
 from importlib.metadata import PackageNotFoundError
 from unittest.mock import MagicMock, patch
 
@@ -60,6 +61,18 @@ def test_get_git_revision_hash_success(mock_run):
 
     assert get_git_revision_hash() == "1a2b3c4"
     mock_run.assert_called_once()
+    assert mock_run.call_args[0][0] == ["git", "rev-parse", "--short", "HEAD"]
+
+
+@patch("subprocess.run")
+def test_get_git_revision_hash_full(mock_run):
+    mock_result = MagicMock()
+    mock_result.returncode = 0
+    mock_result.stdout = "a" * 40 + "\n"
+    mock_run.return_value = mock_result
+
+    assert get_git_revision_hash(short=False) == "a" * 40
+    assert mock_run.call_args[0][0] == ["git", "rev-parse", "HEAD"]
 
 
 @patch("subprocess.run")
@@ -128,12 +141,71 @@ def test_get_environment_info(tmp_path, monkeypatch):
     )
 
     assert "UTC" in info["timestamp_utc"]
-    assert {"os_platform", "python_version", "command", "git_hash"} <= set(info)
+    assert {"os_platform", "python_version", "command", "git_hash", "git_dirty"} <= set(
+        info
+    )
+    assert info["git_dirty"] is None
     assert info["coco_pipe_version"] == get_package_version_with_commit("coco-pipe")
     assert info["versions"] == {
         "vcs": "2.0.0 (git 0123456789abcdef)",
         "plain": "3.1.0",
     }
+
+
+def _init_git_repo(path):
+    path.mkdir()
+
+    def git(*args):
+        return subprocess.run(
+            ["git", *args], cwd=path, check=True, capture_output=True, text=True
+        )
+
+    git("init")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test User")
+    (path / "tracked.txt").write_text("v1\n", encoding="utf-8")
+    git("add", "tracked.txt")
+    git("commit", "-m", "init")
+    return path
+
+
+def test_get_environment_info_git_hash_and_dirty_state(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo")
+    full_hash = get_git_revision_hash(cwd=repo, short=False)
+    short_hash = get_git_revision_hash(cwd=repo, short=True)
+    assert len(full_hash) == 40
+    assert full_hash.startswith(short_hash)
+    assert len(short_hash) < 40
+
+    clean = get_environment_info(
+        cwd=repo, packages={"numpy": "numpy"}, short_hash=False
+    )
+    assert clean["git_hash"] == full_hash
+    assert clean["git_dirty"] is False
+
+    # Untracked files do not mark a repository dirty.
+    (repo / "untracked.txt").write_text("scratch\n", encoding="utf-8")
+    with_untracked = get_environment_info(
+        cwd=repo, packages={"numpy": "numpy"}, short_hash=True
+    )
+    assert with_untracked["git_hash"] == short_hash
+    assert with_untracked["git_dirty"] is False
+
+    # Modifying a tracked file marks git_dirty True.
+    (repo / "tracked.txt").write_text("v2\n", encoding="utf-8")
+    dirty = get_environment_info(
+        cwd=repo, packages={"numpy": "numpy"}, short_hash=False
+    )
+    assert dirty["git_dirty"] is True
+
+
+def test_get_environment_info_default_cache_separates_short_and_full():
+    short_info = get_environment_info(short_hash=True)
+    full_info = get_environment_info(short_hash=False)
+    if full_info["git_hash"] != "Unknown":
+        assert len(full_info["git_hash"]) == 40
+        assert full_info["git_hash"].startswith(short_info["git_hash"])
+        assert len(short_info["git_hash"]) < 40
 
 
 def test_get_environment_info_returns_an_independent_copy():

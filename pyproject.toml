@@ -290,6 +290,7 @@ filterwarnings = [
   "ignore:invalid escape sequence:SyntaxWarning",
   "ignore:A window was not provided:UserWarning",
   "ignore:Skipping device .* does not support Metal:UserWarning",
+  "ignore:Did not find any .* associated with.*:RuntimeWarning",
 ]
 
 [tool.ruff]
