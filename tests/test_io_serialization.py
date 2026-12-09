@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from coco_pipe.io._serialization import (
+from coco_pipe.io import (
     atomic_path,
     load_object,
     read_json,
