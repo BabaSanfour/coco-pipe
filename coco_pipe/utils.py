@@ -234,7 +234,7 @@ def _is_git_dirty(cwd: str | os.PathLike[str] | None = None) -> bool | None:
         PermissionError,
         subprocess.TimeoutExpired,
     ):
-        pass
+        return None
     return None
 
 
