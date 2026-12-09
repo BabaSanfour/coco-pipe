@@ -192,6 +192,7 @@ def fit_and_score_fold(
     erasure_condition_column: str | None = None,
     keep_test_embeddings: bool = False,
     return_estimator: bool = False,
+    X_extra: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """
     Execute a single Cross-Validation fold: Fit, Predict, and Score.
@@ -246,6 +247,9 @@ def fit_and_score_fold(
     keep_test_embeddings : bool, default False
         Also keep the test rows' embeddings (the fitted estimator's
         ``transform``) with this fold's predictions, under ``"embedding"``.
+    X_extra : np.ndarray, optional
+        Extra observations scored by the fold's fitted estimator before
+        teardown.
 
     Returns
     -------
@@ -415,6 +419,31 @@ def fit_and_score_fold(
     if keep_test_embeddings:
         # from the model fitted on this fold's training rows only
         fold_data["embedding"] = np.asarray(prediction_estimator.transform(X_test))
+
+    if X_extra is not None:
+        if _needs_group_routing:
+            raise ValueError(
+                "X_extra is not supported when prediction requires groups."
+            )
+        if getattr(temporal_alignment_config, "enabled", False):
+            raise ValueError("X_extra is not supported with temporal_alignment.")
+        with warnings.catch_warnings(record=True) as warning_records:
+            warnings.simplefilter("always")
+            if spec.supports_proba or getattr(calibration_config, "enabled", False):
+                fold_data["extra_y_proba"] = np.asarray(
+                    prediction_estimator.predict_proba(X_extra)
+                )
+            elif spec.supports_decision_function:
+                fold_data["extra_y_score"] = np.asarray(
+                    prediction_estimator.decision_function(X_extra)
+                )
+            else:
+                fold_data["extra_y_pred"] = np.asarray(
+                    prediction_estimator.predict(X_extra)
+                )
+        captured_warnings.extend(
+            warning_records_to_dict("predict_extra", warning_records)
+        )
 
     # 4. Extract Feature Importances (Zero Guesswork)
     imp = (

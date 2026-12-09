@@ -1,0 +1,1 @@
+Added optional `X_extra` scoring to `Experiment.run()` and `fit_and_score_fold()` (evaluated before foundation-model memory release) with `ExperimentResult.get_extra_predictions(model=None, aggregate="mean")`.
