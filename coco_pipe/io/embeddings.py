@@ -35,7 +35,7 @@ from .utils import (
 _RECORDING_ENTITIES = frozenset({"subject", "session", "task", "acquisition", "run"})
 
 # descriptions.tsv came in BIDS 1.10; the validator (schema 1.2.7) does not
-# know 1.11 yet, and mne-bids 0.20 writes 1.9.0.
+# know 1.11 yet, and mne-bids 0.21 writes 1.9.0.
 _BIDS_VERSION = "1.10.1"
 _CODE_URL = "https://github.com/BabaSanfour/coco-pipe"
 _BIDSIGNORE = ("*embeddings.nc", "*embeddings.json", "*.tar.zst", "*_manifest.json")
@@ -374,7 +374,8 @@ def write_recording_embeddings(
             "source must be a file in a datatype folder of a subject of a BIDS "
             f"dataset, got {source}."
         )
-    recording_id = bids_recording_id(BIDSPath(**entities, check=False))
+    recording = {key: entities[key] for key in _RECORDING_ENTITIES}
+    recording_id = bids_recording_id(BIDSPath(**recording, check=False))
     relative = source.relative_to(folders[0].parent).as_posix()
 
     views: dict[str, list[np.ndarray]] = {}

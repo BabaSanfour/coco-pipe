@@ -232,6 +232,22 @@ def test_extra_poolings_get_window_files_of_their_own_label(tmp_path):
     )
 
 
+def test_write_recording_embeddings_ignores_other_source_entities(tmp_path):
+    # mne-bids >=0.21 keeps entities outside the BIDS schema, e.g. foo-bar.
+    source = source_path(tmp_path)
+    source = source.with_name(source.name.replace("_desc-", "_foo-bar_desc-"))
+    paths = write_recording_embeddings(
+        {"EC": extract([0, 2])},
+        tmp_path / "out",
+        label="base",
+        source=source,
+        source_dataset="preproc",
+    )
+    assert paths["base", "window"].basename == (
+        "sub-01_ses-02_task-rest_run-03_desc-base_windowembeddings.nc"
+    )
+
+
 def test_tokens_can_be_written_as_float16(tmp_path):
     result = extract([0, 1])
 

@@ -41,14 +41,6 @@ Install one or more extras together with the core package:
 
    pip install "coco-pipe[descriptors,dim-red,eeg]"
 
-Reading saved epochs (``*_epo.fif``) from a BIDS dataset needs mne-bids with PR
-`#1679 <https://github.com/mne-tools/mne-bids/pull/1679>`_, on its ``main`` until
-its next release.
-
-.. code-block:: bash
-
-   pip install "mne-bids @ git+https://github.com/mne-tools/mne-bids.git@main"
-
 coco-pipe needs scikit-learn 1.10 (its metadata auto-requests, and
 ``LogisticRegression(alpha, l1_ratio)``), on its nightly builds until its release,
 due on 2026-11-30. Install it before coco-pipe:
