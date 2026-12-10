@@ -606,9 +606,16 @@ def test_permutation_cluster_1samp_table_spatial_and_spatiotemporal():
     out_2d = permutation_cluster_1samp_table(
         spatial, adjacency=adj, space_labels=labels, n_permutations=200
     )
-    assert list(out_2d.columns) == [*_CL_HEAD, "n_regions", "peak_region", *_CL_TAIL]
+    assert list(out_2d.columns) == [
+        *_CL_HEAD,
+        "n_regions",
+        "peak_region",
+        "regions",
+        *_CL_TAIL,
+    ]
     r2 = out_2d.iloc[0]
     assert len(out_2d) == 1 and r2["n_regions"] == 2 and r2["peak_region"] == "r1"
+    assert r2["regions"] == "r0;r1"
     assert [r2["mean_diff"], r2["cohens_dz"], r2["cluster_mass"]] == pytest.approx(
         [4.0, 4.0 / sd, 8.0 / (sd / np.sqrt(8))]
     )
@@ -625,6 +632,7 @@ def test_permutation_cluster_1samp_table_spatial_and_spatiotemporal():
         *_CL_HEAD,
         "n_regions",
         "peak_region",
+        "regions",
         "t_start_s",
         "t_end_s",
         "peak_t_s",
@@ -632,6 +640,7 @@ def test_permutation_cluster_1samp_table_spatial_and_spatiotemporal():
     ]
     r3 = out_3d.iloc[0]
     assert len(out_3d) == 1 and r3["n_regions"] == 2 and r3["peak_region"] == "r1"
+    assert r3["regions"] == "r0;r1"
     assert [r3["t_start_s"], r3["t_end_s"], r3["peak_t_s"]] == pytest.approx(
         [0.2, 0.4, 0.3]
     )

@@ -338,6 +338,7 @@ def _cluster_placeholder_row(
     if has_space:
         row["n_regions"] = 0
         row["peak_region"] = ""
+        row["regions"] = ""
     if has_time:
         row["t_start_s"] = float("nan")
         row["t_end_s"] = float("nan")
@@ -454,7 +455,9 @@ def permutation_cluster_1samp_table(
     pd.DataFrame
         One row per detected cluster (``cluster_idx`` starting at ``1``), or
         a single placeholder row with ``cluster_idx=0`` when fewer than two
-        finite subjects remain or no cluster exceeds the threshold.
+        finite subjects remain or no cluster exceeds the threshold. Spatial
+        and spatiotemporal modes add ``n_regions``, ``peak_region`` and
+        ``regions`` (the cluster's spatial labels joined by ``";"``).
 
     Raises
     ------
@@ -625,8 +628,10 @@ def permutation_cluster_1samp_table(
             "cluster_idx": cluster_idx,
         }
         if s_idx is not None and labels is not None:
-            row["n_regions"] = int(np.unique(s_idx).size)
+            members = np.unique(s_idx)
+            row["n_regions"] = int(members.size)
             row["peak_region"] = labels[int(s_idx[peak_pos])]
+            row["regions"] = ";".join(labels[i] for i in members)
         if t_idx is not None and t_arr is not None:
             row["t_start_s"] = float(np.min(t_arr[t_idx]))
             row["t_end_s"] = float(np.max(t_arr[t_idx]))
