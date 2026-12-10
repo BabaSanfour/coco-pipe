@@ -374,7 +374,8 @@ def permutation_cluster_1samp_table(
         for 1D temporal and 3D spatiotemporal modes; ``None`` for 2D spatial.
     adjacency : Any, default=None
         Spatial adjacency matrix or sparse array passed to MNE. Required for
-        2D spatial and 3D spatiotemporal modes; ignored in 1D temporal mode.
+        2D spatial and 3D spatiotemporal modes. Use ``None`` for 1D temporal
+        mode. A boolean cannot substitute for a spatial adjacency matrix.
     space_labels : Sequence[str] or None, default=None
         Optional labels for the spatial axis in 2D spatial or 3D
         spatiotemporal mode. Defaults to stringified integer indices.
@@ -431,14 +432,14 @@ def permutation_cluster_1samp_table(
         )
     if arr.ndim == 3 and times is None:
         raise ValueError("3D spatiotemporal mode requires `times`.")
-    if (arr.ndim == 3 or times is None) and adjacency is None:
-        raise ValueError(
-            "Spatial and spatiotemporal modes require `adjacency`; without it MNE "
-            "treats the spatial axis as a regular lattice."
-        )
-
     has_time = times is not None
     has_space = arr.ndim == 3 or times is None
+    if has_space and (adjacency is None or isinstance(adjacency, (bool, np.bool_))):
+        raise ValueError(
+            "Spatial and spatiotemporal modes require an `adjacency` matrix."
+        )
+    if not has_space and adjacency is not None:
+        raise ValueError("Temporal mode requires `adjacency=None`.")
 
     t_arr: np.ndarray | None = None
     if times is not None:

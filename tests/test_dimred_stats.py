@@ -628,8 +628,11 @@ def test_permutation_cluster_1samp_table_validation():
         ({"data": x2, "times": t2, "n_permutations": 0}, "n_permutations"),
         ({"data": x2, "times": np.arange(3.0)}, "times"),
         ({"data": x2}, "adjacency"),
+        ({"data": x2, "adjacency": False}, "adjacency"),
+        ({"data": x2, "times": t2, "adjacency": adj}, "adjacency=None"),
         ({"data": np.zeros((4, 2, 2))}, "times"),
         ({"data": np.zeros((4, 2, 2)), "times": t2}, "adjacency"),
+        ({"data": np.zeros((4, 2, 2)), "times": t2, "adjacency": False}, "adjacency"),
         ({"data": x2, "adjacency": adj, "space_labels": ["a"]}, "space_labels"),
     ]
     for kwargs, match in cases:
