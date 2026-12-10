@@ -22,6 +22,7 @@ from typing import Any
 import joblib
 import numpy as np
 import pandas as pd
+from scipy.stats import false_discovery_control
 
 PACKAGE_VERSIONS: Mapping[str, str] = {
     "numpy": "numpy",
@@ -61,6 +62,7 @@ PACKAGE_VERSIONS: Mapping[str, str] = {
 __all__ = [
     "PACKAGE_VERSIONS",
     "balanced_sample_weights",
+    "benjamini_hochberg",
     "get_environment_info",
     "get_git_revision_hash",
     "get_package_version",
@@ -72,6 +74,20 @@ __all__ = [
     "slug",
     "stable_hash",
 ]
+
+
+def benjamini_hochberg(
+    p_values: Sequence[float],
+    *,
+    alpha: float = 0.05,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Benjamini-Hochberg adjusted p-values and rejections; NaN stays NaN."""
+    values = np.asarray(p_values, dtype=float)
+    adjusted = np.full(values.shape, np.nan)
+    valid = np.isfinite(values)
+    if valid.any():
+        adjusted[valid] = false_discovery_control(values[valid], method="bh")
+    return adjusted, adjusted <= alpha
 
 
 def balanced_sample_weights(

@@ -584,9 +584,9 @@ statistical summaries directly from tables and arrays.
   sign-flip cluster tests in three modes: 1D temporal
   ``(n_subjects, n_times)`` with ``times``, 2D spatial
   ``(n_subjects, n_space)`` with ``adjacency`` and ``times=None``, and 3D
-  spatiotemporal ``(n_subjects, n_times, n_space)`` with ``times`` and optional
-  ``adjacency``. It drops subjects with non-finite values, reports each
-  cluster's extent, peak location, mean difference, 95% confidence interval,
+  spatiotemporal ``(n_subjects, n_times, n_space)`` with ``times`` and
+  ``adjacency`` (required whenever there is a spatial axis). It drops subjects
+  with non-finite values, reports each cluster's extent, peak location, mean difference, 95% confidence interval,
   Cohen's ``d_z``, cluster mass, and cluster p-value, and emits a single
   ``cluster_idx=0`` placeholder row when fewer than two finite subjects remain
   or no cluster exceeds the threshold.

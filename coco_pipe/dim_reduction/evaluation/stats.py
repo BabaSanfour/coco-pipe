@@ -36,7 +36,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import false_discovery_control, t, ttest_rel
 
-from coco_pipe.utils import permute_labels_within_strata
+from coco_pipe.utils import benjamini_hochberg, permute_labels_within_strata
 
 from .geometry import trajectory_separation
 
@@ -299,13 +299,7 @@ def grouped_bh_fdr(
         ]
     )
     for pos in groups:
-        pvals = p_all[pos]
-        valid = np.isfinite(pvals)
-        if valid.any():
-            adjusted = false_discovery_control(pvals[valid], method="bh")
-            q_vals[pos[valid]] = adjusted
-            if reject_col is not None:
-                rej_vals[pos[valid]] = adjusted <= alpha
+        q_vals[pos], rej_vals[pos] = benjamini_hochberg(p_all[pos], alpha=alpha)
 
     out[q_col] = q_vals
     if reject_col is not None:
@@ -368,7 +362,7 @@ def permutation_cluster_1samp_table(
     - 2D spatial: ``data`` of shape ``(n_subjects, n_space)`` with
       ``times=None`` and ``adjacency``.
     - 3D spatiotemporal: ``data`` of shape ``(n_subjects, n_times, n_space)``
-      with ``times`` and optional ``adjacency``.
+      with ``times`` and ``adjacency``.
 
     Parameters
     ----------
@@ -380,7 +374,7 @@ def permutation_cluster_1samp_table(
         for 1D temporal and 3D spatiotemporal modes; ``None`` for 2D spatial.
     adjacency : Any, default=None
         Spatial adjacency matrix or sparse array passed to MNE. Required for
-        2D spatial mode; optional otherwise.
+        2D spatial and 3D spatiotemporal modes; ignored in 1D temporal mode.
     space_labels : Sequence[str] or None, default=None
         Optional labels for the spatial axis in 2D spatial or 3D
         spatiotemporal mode. Defaults to stringified integer indices.
@@ -437,8 +431,11 @@ def permutation_cluster_1samp_table(
         )
     if arr.ndim == 3 and times is None:
         raise ValueError("3D spatiotemporal mode requires `times`.")
-    if arr.ndim == 2 and times is None and adjacency is None:
-        raise ValueError("2D spatial mode (`times=None`) requires `adjacency`.")
+    if (arr.ndim == 3 or times is None) and adjacency is None:
+        raise ValueError(
+            "Spatial and spatiotemporal modes require `adjacency`; without it MNE "
+            "treats the spatial axis as a regular lattice."
+        )
 
     has_time = times is not None
     has_space = arr.ndim == 3 or times is None

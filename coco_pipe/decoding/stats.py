@@ -22,27 +22,13 @@ import numpy as np
 import pandas as pd
 from scipy.stats import beta, binom, false_discovery_control, norm
 
-from coco_pipe.utils import _label_permuter
+from coco_pipe.utils import _label_permuter, benjamini_hochberg
 
 from ._diagnostics import proba_columns
 from ._metrics import get_metric_spec
 from .configs import StatisticalAssessmentConfig
 
 logger = logging.getLogger(__name__)
-
-
-def benjamini_hochberg(
-    p_values: Sequence[float],
-    *,
-    alpha: float = 0.05,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Benjamini-Hochberg adjusted p-values and rejections; NaN stays NaN."""
-    values = np.asarray(p_values, dtype=float)
-    adjusted = np.full(values.shape, np.nan)
-    valid = np.isfinite(values)
-    if valid.any():
-        adjusted[valid] = false_discovery_control(values[valid], method="bh")
-    return adjusted, adjusted <= alpha
 
 
 def correct_sweep_pvalues(
