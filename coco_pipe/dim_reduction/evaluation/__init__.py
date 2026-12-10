@@ -38,8 +38,10 @@ from .metrics import (
 )
 from .result import EmbeddingQualityResult, TrajectoryResult, VelocityResult
 from .stats import (
+    grouped_bh_fdr,
     grouped_condition_stats,
     paired_condition_stats,
+    permutation_cluster_1samp_table,
     permutation_familywise_separation_auc,
     permutation_null_separation_auc,
     window_mask,
@@ -56,11 +58,13 @@ __all__ = [
     "compute_mrre",
     "compute_velocity_fields",
     "continuity",
+    "grouped_bh_fdr",
     "grouped_condition_stats",
     "lcmc",
     "leave_one_out_stability",
     "moving_average",
     "paired_condition_stats",
+    "permutation_cluster_1samp_table",
     "permutation_familywise_separation_auc",
     "permutation_null_separation_auc",
     "project_basis",

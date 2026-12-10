@@ -560,3 +560,70 @@ of shape ``(..., n_features)``, a loading matrix ``components`` of shape
    scores = project_basis(X_new, components, mean)         # (..., k)
    ratios = projected_explained_variance(X_new, components, mean)
    total_ratio = ratios.sum()   # total variance fraction captured by the basis
+
+---
+
+11. Statistical Tables (``grouped_bh_fdr``, ``permutation_cluster_1samp_table``)
+--------------------------------------------------------------------------------
+
+:func:`~coco_pipe.dim_reduction.evaluation.stats.grouped_bh_fdr` and
+:func:`~coco_pipe.dim_reduction.evaluation.stats.permutation_cluster_1samp_table`
+(both re-exported from :mod:`coco_pipe.dim_reduction` and
+:mod:`coco_pipe.dim_reduction.evaluation`) build tidy :class:`pandas.DataFrame`
+statistical summaries directly from tables and arrays.
+
+- :func:`~coco_pipe.dim_reduction.evaluation.stats.grouped_bh_fdr` applies
+  Benjamini-Hochberg false discovery rate control
+  (:func:`scipy.stats.false_discovery_control`) independently within groups
+  defined by ``group_cols`` (or across all rows when ``group_cols`` is empty).
+  It preserves the input index, leaves non-finite p-values as ``NaN``, and
+  optionally writes a boolean rejection column ``reject_col`` at ``alpha``.
+- :func:`~coco_pipe.dim_reduction.evaluation.stats.permutation_cluster_1samp_table`
+  wraps :func:`mne.stats.permutation_cluster_1samp_test` and
+  :func:`mne.stats.spatio_temporal_cluster_1samp_test` for one-sample
+  sign-flip cluster tests in three modes: 1D temporal
+  ``(n_subjects, n_times)`` with ``times``, 2D spatial
+  ``(n_subjects, n_space)`` with ``adjacency`` and ``times=None``, and 3D
+  spatiotemporal ``(n_subjects, n_times, n_space)`` with ``times`` and optional
+  ``adjacency``. It drops subjects with non-finite values, reports each
+  cluster's extent, peak location, mean difference, 95% confidence interval,
+  Cohen's ``d_z``, cluster mass, and cluster p-value, and emits a single
+  ``cluster_idx=0`` placeholder row when fewer than two finite subjects remain
+  or no cluster exceeds the threshold.
+
+.. code-block:: python
+
+   from coco_pipe.dim_reduction import (
+       grouped_bh_fdr,
+       permutation_cluster_1samp_table,
+   )
+
+   # Benjamini-Hochberg FDR within independent families
+   corrected = grouped_bh_fdr(
+       stats_df,
+       group_cols=("band", "metric"),
+       p_col="p",
+       q_col="q_fdr",
+       alpha=0.05,
+       reject_col="reject",
+   )
+
+   # 1D temporal cluster permutation table
+   clusters_1d = permutation_cluster_1samp_table(
+       diff_curves,             # (n_subjects, n_times)
+       times=times_s,
+       cluster_forming_p=0.05,
+       n_permutations=10_000,
+       tail=0,
+       random_state=0,
+   )
+
+   # 3D spatiotemporal cluster permutation table
+   clusters_3d = permutation_cluster_1samp_table(
+       diff_maps,               # (n_subjects, n_times, n_regions)
+       times=times_s,
+       adjacency=region_adj,
+       space_labels=region_names,
+       n_permutations=10_000,
+       random_state=0,
+   )

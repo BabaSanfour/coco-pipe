@@ -1,11 +1,15 @@
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.sparse import csr_array
+from scipy.stats import t
 
 from coco_pipe.dim_reduction.evaluation.result import TrajectoryResult
 from coco_pipe.dim_reduction.evaluation.stats import (
+    grouped_bh_fdr,
     grouped_condition_stats,
     paired_condition_stats,
+    permutation_cluster_1samp_table,
     permutation_familywise_separation_auc,
     permutation_null_separation_auc,
 )
@@ -474,3 +478,159 @@ def test_familywise_results_must_be_aligned():
         permutation_familywise_separation_auc(
             _band_family(effect=0.0), CONTRASTS, strata=strata[:-1], n_perm=5
         )
+
+
+# --- grouped BH-FDR and one-sample cluster permutation tables -------------------
+
+_CL_HEAD = ["n_subjects", "cluster_forming_p", "cluster_forming_t", "cluster_idx"]
+_CL_TAIL = [
+    "mean_diff",
+    "ci95_low",
+    "ci95_high",
+    "cohens_dz",
+    "cluster_mass",
+    "p_cluster",
+]
+
+
+def test_grouped_bh_fdr():
+    df = pd.DataFrame(
+        {"group": ["A", "A", "A", "B", "B"], "p": [0.01, np.nan, 0.04, 0.03, 0.20]},
+        index=["r0", "r1", "r2", "r3", "r4"],
+    )
+    grouped = grouped_bh_fdr(df, ("group",), alpha=0.05, reject_col="sig")
+    assert "q_fdr" not in df.columns and list(grouped.index) == list(df.index)
+    np.testing.assert_allclose(
+        grouped["q_fdr"], [0.02, np.nan, 0.04, 0.06, 0.20], equal_nan=True
+    )
+    assert grouped["sig"].tolist() == [True, False, True, False, False]
+
+    ungrouped = grouped_bh_fdr(df, (), alpha=0.05, reject_col="sig")
+    np.testing.assert_allclose(
+        ungrouped["q_fdr"], [0.04, np.nan, 0.16 / 3, 0.16 / 3, 0.20], equal_nan=True
+    )
+    assert ungrouped["sig"].tolist() == [True, False, False, False, False]
+    assert grouped_bh_fdr(df.iloc[0:0], ("group",), reject_col="sig").empty
+
+    with pytest.raises(KeyError):
+        grouped_bh_fdr(df, p_col="missing")
+    with pytest.raises(KeyError):
+        grouped_bh_fdr(df, ("missing",))
+    for bad_alpha in (0.0, 1.0):
+        with pytest.raises(ValueError):
+            grouped_bh_fdr(df, alpha=bad_alpha)
+
+
+def test_permutation_cluster_1samp_table_temporal():
+    offsets = np.linspace(-0.35, 0.35, 8)
+    sd = float(np.std(offsets, ddof=1))
+    times = np.arange(8, dtype=float) * 0.1
+    data = offsets[:, None] * np.ones((1, 8))
+    data[:, 2:5] += 3.0
+    data[:, 3] += 2.0
+    out = permutation_cluster_1samp_table(
+        np.vstack([np.full((1, 8), np.nan), data]), times, n_permutations=200
+    )
+    assert list(out.columns) == [
+        *_CL_HEAD,
+        "t_start_s",
+        "t_end_s",
+        "peak_t_s",
+        *_CL_TAIL,
+    ]
+    assert len(out) == 1
+    row = out.iloc[0]
+    t_crit = float(t.ppf(0.975, 7))
+    half = t_crit * sd / np.sqrt(8)
+    assert [row["n_subjects"], row["cluster_idx"]] == [8, 1]
+    assert [row["t_start_s"], row["t_end_s"], row["peak_t_s"]] == pytest.approx(
+        [0.2, 0.4, 0.3]
+    )
+    assert [row["cluster_forming_t"], row["mean_diff"]] == pytest.approx(
+        [t_crit, 11.0 / 3.0]
+    )
+    assert [row["ci95_low"], row["ci95_high"]] == pytest.approx(
+        [11.0 / 3.0 - half, 11.0 / 3.0 + half]
+    )
+    assert [row["cohens_dz"], row["cluster_mass"]] == pytest.approx(
+        [(11.0 / 3.0) / sd, 11.0 / (sd / np.sqrt(8))]
+    )
+    assert 0.0 < row["p_cluster"] <= 0.02
+
+    no_cl = permutation_cluster_1samp_table(
+        offsets[:, None] * np.ones((1, 8)), times, n_permutations=50
+    )
+    assert len(no_cl) == 1 and no_cl.iloc[0]["cluster_idx"] == 0
+    assert no_cl.iloc[0]["cluster_forming_t"] == pytest.approx(t_crit)
+    assert np.isnan(no_cl.iloc[0]["p_cluster"])
+
+    small = permutation_cluster_1samp_table(data[:1], times, n_permutations=50)
+    assert len(small) == 1
+    assert [small.iloc[0]["n_subjects"], small.iloc[0]["cluster_idx"]] == [1, 0]
+    assert np.isnan(small.iloc[0]["cluster_forming_t"])
+
+
+def test_permutation_cluster_1samp_table_spatial_and_spatiotemporal():
+    offsets = np.linspace(-0.35, 0.35, 8)
+    sd = float(np.std(offsets, ddof=1))
+    adj = csr_array([[0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 0, 1], [0, 0, 1, 0]])
+    labels = ["r0", "r1", "r2", "r3"]
+
+    spatial = offsets[:, None] * np.ones((1, 4))
+    spatial[:, 0] += 3.0
+    spatial[:, 1] += 5.0
+    out_2d = permutation_cluster_1samp_table(
+        spatial, adjacency=adj, space_labels=labels, n_permutations=200
+    )
+    assert list(out_2d.columns) == [*_CL_HEAD, "n_regions", "peak_region", *_CL_TAIL]
+    r2 = out_2d.iloc[0]
+    assert len(out_2d) == 1 and r2["n_regions"] == 2 and r2["peak_region"] == "r1"
+    assert [r2["mean_diff"], r2["cohens_dz"], r2["cluster_mass"]] == pytest.approx(
+        [4.0, 4.0 / sd, 8.0 / (sd / np.sqrt(8))]
+    )
+    assert 0.0 < r2["p_cluster"] <= 0.02
+
+    times = np.arange(6, dtype=float) * 0.1
+    st = offsets[:, None, None] * np.ones((1, 6, 4))
+    st[:, 2:5, 0:2] += 3.0
+    st[:, 3, 1] += 3.0
+    out_3d = permutation_cluster_1samp_table(
+        st, times, adjacency=adj, space_labels=labels, n_permutations=200
+    )
+    assert list(out_3d.columns) == [
+        *_CL_HEAD,
+        "n_regions",
+        "peak_region",
+        "t_start_s",
+        "t_end_s",
+        "peak_t_s",
+        *_CL_TAIL,
+    ]
+    r3 = out_3d.iloc[0]
+    assert len(out_3d) == 1 and r3["n_regions"] == 2 and r3["peak_region"] == "r1"
+    assert [r3["t_start_s"], r3["t_end_s"], r3["peak_t_s"]] == pytest.approx(
+        [0.2, 0.4, 0.3]
+    )
+    assert [r3["mean_diff"], r3["cohens_dz"], r3["cluster_mass"]] == pytest.approx(
+        [3.5, 3.5 / sd, 21.0 / (sd / np.sqrt(8))]
+    )
+    assert 0.0 < r3["p_cluster"] <= 0.02
+
+
+def test_permutation_cluster_1samp_table_validation():
+    x2 = np.zeros((4, 2))
+    t2 = np.arange(2.0)
+    adj = csr_array([[0, 1], [1, 0]])
+    cases = [
+        ({"data": np.zeros(4), "times": np.arange(4.0)}, "2D or 3D"),
+        ({"data": x2, "times": t2, "tail": 2}, "tail"),
+        ({"data": x2, "times": t2, "cluster_forming_p": 1.0}, "cluster_forming_p"),
+        ({"data": x2, "times": t2, "n_permutations": 0}, "n_permutations"),
+        ({"data": x2, "times": np.arange(3.0)}, "times"),
+        ({"data": x2}, "adjacency"),
+        ({"data": np.zeros((4, 2, 2))}, "times"),
+        ({"data": x2, "adjacency": adj, "space_labels": ["a"]}, "space_labels"),
+    ]
+    for kwargs, match in cases:
+        with pytest.raises(ValueError, match=match):
+            permutation_cluster_1samp_table(**kwargs)
