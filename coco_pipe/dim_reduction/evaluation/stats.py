@@ -9,6 +9,8 @@ grouped_condition_stats
     Paired t-test across grouped condition sets, with FDR correction.
 grouped_p_adjust
     Benjamini-Hochberg or Holm correction applied within table groups.
+attach_cluster_p
+    Attach each unit's smallest significant cluster p and adjusted p to a table.
 cluster_p_adjust
     Correction across tested units of each unit's smallest cluster p-value.
 nested_cv_ols_r2
@@ -54,6 +56,7 @@ from coco_pipe.utils import (
 from .geometry import trajectory_separation
 
 __all__ = [
+    "attach_cluster_p",
     "cluster_p_adjust",
     "grouped_condition_stats",
     "grouped_p_adjust",
@@ -411,6 +414,66 @@ def cluster_p_adjust(
         per_unit, group_cols, method=method, q_col=q_col, alpha=alpha
     )
     return table.merge(per_unit[[*keys, q_col]], on=keys, validate="many_to_one")
+
+
+def attach_cluster_p(
+    table: pd.DataFrame,
+    clusters: pd.DataFrame,
+    unit_col: str,
+    group_cols: Sequence[str] = (),
+    *,
+    members_col: str = "regions",
+    p_col: str = "p_cluster",
+    q_col: str = "q_fdr",
+    out_p_col: str = "cluster_p",
+    out_q_col: str = "cluster_q_fdr",
+    sep: str = ";",
+) -> pd.DataFrame:
+    """Attach each unit's smallest significant cluster p and adjusted p to ``table``.
+
+    Parameters
+    ----------
+    table : pd.DataFrame
+        Unit-level table holding ``group_cols`` and ``unit_col``.
+    clusters : pd.DataFrame
+        Cluster table from :func:`permutation_cluster_1samp_table` and
+        :func:`cluster_p_adjust`, holding ``cluster_idx``, ``members_col``,
+        ``p_col``, and ``q_col`` alongside ``group_cols``.
+    unit_col : str
+        Unit identifier column in ``table``.
+    group_cols : sequence of str, default=()
+        Columns matching groups between ``table`` and ``clusters`` (e.g. band).
+    members_col : str, default="regions"
+        Column in ``clusters`` listing member unit names joined by ``sep``.
+    p_col : str, default="p_cluster"
+        Cluster p-value column in ``clusters``.
+    q_col : str, default="q_fdr"
+        Adjusted cluster p-value column in ``clusters``.
+    out_p_col : str, default="cluster_p"
+        Output column name for the smallest matching cluster p-value.
+    out_q_col : str, default="cluster_q_fdr"
+        Output column name for the adjusted p-value of that cluster.
+    sep : str, default=";"
+        Delimiter joining unit names in ``members_col``.
+
+    Returns
+    -------
+    pd.DataFrame
+        Copy of ``table`` with ``out_p_col`` and ``out_q_col`` (``NaN`` for units
+        outside every ``cluster_idx > 0`` cluster or when ``clusters`` is empty).
+    """
+    keys = list(group_cols)
+    out = table.assign(**{out_p_col: np.nan, out_q_col: np.nan})
+    if clusters.empty or not clusters["cluster_idx"].gt(0).any():
+        return out
+    keep_cols = [*keys, members_col, p_col, q_col]
+    hits = clusters.loc[clusters["cluster_idx"] > 0, keep_cols].copy()
+    hits[unit_col] = hits.pop(members_col).str.split(sep)
+    hits = hits.explode(unit_col).sort_values(p_col, kind="mergesort")
+    hits = hits.drop_duplicates([*keys, unit_col])
+    merged = out[[*keys, unit_col]].merge(hits, on=[*keys, unit_col], how="left")
+    out[[out_p_col, out_q_col]] = merged[[p_col, q_col]].to_numpy()
+    return out
 
 
 def permutation_cluster_1samp_table(

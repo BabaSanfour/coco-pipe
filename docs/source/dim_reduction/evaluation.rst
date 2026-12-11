@@ -598,6 +598,10 @@ statistical summaries directly from tables and arrays.
   p-value, its smallest cluster p-value (1 when the test ran without a cluster,
   ``NaN`` when too few subjects remained), and adjusts these across units
   within ``group_cols`` with :func:`grouped_p_adjust`.
+- :func:`~coco_pipe.dim_reduction.evaluation.stats.attach_cluster_p` joins the
+  smallest significant (``cluster_idx > 0``) cluster p-value and adjusted
+  p-value from a cluster table onto each matching unit of a map table, leaving
+  units outside every cluster as ``NaN``.
 - :func:`~coco_pipe.dim_reduction.evaluation.stats.nested_cv_ols_r2` computes
   pooled out-of-fold OLS :math:`R^2` (total sum of squares referenced to each
   training fold's mean) over candidate predictors ``(n_candidates, n_samples,

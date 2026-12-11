@@ -57,6 +57,7 @@ from .evaluation.metrics import (
     trustworthiness,
 )
 from .evaluation.stats import (
+    attach_cluster_p,
     cluster_p_adjust,
     grouped_condition_stats,
     grouped_p_adjust,
@@ -147,6 +148,7 @@ __all__ = [
     "SpectralEmbeddingReducer",
     "TSNEReducer",
     "apply_pca_score_baseline",
+    "attach_cluster_p",
     "build_auto_pooled_eval_spec",
     "build_availability_record",
     "build_eval_request",

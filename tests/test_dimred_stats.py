@@ -11,6 +11,7 @@ from coco_pipe.dim_reduction.evaluation import (
 )
 from coco_pipe.dim_reduction.evaluation.stats import (
     _separation_auc,
+    attach_cluster_p,
     cluster_p_adjust,
     grouped_condition_stats,
     grouped_p_adjust,
@@ -994,3 +995,37 @@ def test_permutation_cluster_1samp_table_validation():
     for kwargs, match in cases:
         with pytest.raises(ValueError, match=match):
             permutation_cluster_1samp_table(**kwargs)
+
+
+def test_attach_cluster_p_overlapping_empty_and_grouped():
+    table = pd.DataFrame(
+        {
+            "band": ["alpha", "alpha", "alpha", "beta", "beta"],
+            "region_name": ["r0", "r1", "r2", "r0", "r1"],
+            "val": [1.0, 2.0, 3.0, 4.0, 5.0],
+        },
+        index=[10, 20, 30, 40, 50],
+    )
+    clusters = pd.DataFrame(
+        {
+            "band": ["alpha", "alpha", "beta"],
+            "cluster_idx": [1, 2, 0],
+            "regions": ["r0;r1", "r1", ""],
+            "p_cluster": [0.04, 0.01, np.nan],
+            "q_fdr": [0.08, 0.02, np.nan],
+        }
+    )
+    out = attach_cluster_p(table, clusters, "region_name", ["band"])
+    assert list(out.index) == [10, 20, 30, 40, 50]
+    assert out.loc[10, ["cluster_p", "cluster_q_fdr"]].tolist() == pytest.approx(
+        [0.04, 0.08]
+    )
+    # r1 belongs to both alpha clusters; smallest p_cluster (0.01) and its q_fdr win.
+    assert out.loc[20, ["cluster_p", "cluster_q_fdr"]].tolist() == pytest.approx(
+        [0.01, 0.02]
+    )
+    assert out.loc[[30, 40, 50], ["cluster_p", "cluster_q_fdr"]].isna().all().all()
+
+    empty_out = attach_cluster_p(table, pd.DataFrame(), "region_name", ["band"])
+    assert empty_out[["cluster_p", "cluster_q_fdr"]].isna().all().all()
+    assert list(empty_out.index) == [10, 20, 30, 40, 50]
