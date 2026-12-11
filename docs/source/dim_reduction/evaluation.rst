@@ -598,12 +598,23 @@ statistical summaries directly from tables and arrays.
   p-value, its smallest cluster p-value (1 when the test ran without a cluster,
   ``NaN`` when too few subjects remained), and adjusts these across units
   within ``group_cols`` with :func:`grouped_p_adjust`.
+  :func:`~coco_pipe.dim_reduction.evaluation.stats.cluster_passes` marks the
+  clusters below ``alpha`` on both p-values.
+- :func:`~coco_pipe.dim_reduction.evaluation.stats.attach_cluster_p` joins the
+  smallest significant (``cluster_idx > 0``) cluster p-value and adjusted
+  p-value from a cluster table onto each matching unit of a map table, leaving
+  units outside every cluster as ``NaN``.
 - :func:`~coco_pipe.dim_reduction.evaluation.stats.nested_cv_ols_r2` computes
   pooled out-of-fold OLS :math:`R^2` (total sum of squares referenced to each
   training fold's mean) over candidate predictors ``(n_candidates, n_samples,
   n_times, n_features)`` and targets ``(n_samples, n_times, n_targets)``,
   masking non-finite ``(sample, time)`` pairs and selecting one candidate per
   outer fold and target by inner cross-validation over ``selection_mask``.
+- :func:`~coco_pipe.dim_reduction.evaluation.stats.permutation_familywise_separation_auc`
+  vectorizes ``method="centroid"`` across permutations for pooled and
+  ``per_subject=True`` contrasts, supports threaded parallelism via ``n_jobs``,
+  and accepts optional per-trial or per-contrast ``blocks`` for block-level
+  label permutation inside each stratum.
 
 .. code-block:: python
 

@@ -69,6 +69,7 @@ __all__ = [
     "get_package_version_with_commit",
     "holm",
     "import_optional_dependency",
+    "label_permuter",
     "permute_labels_within_strata",
     "resolve_n_jobs",
     "run_task_batch",
@@ -482,7 +483,7 @@ def run_task_batch(
     )
 
 
-def _label_permuter(
+def label_permuter(
     y: np.ndarray,
     strata: np.ndarray,
     blocks: np.ndarray | None = None,
@@ -571,6 +572,7 @@ def permute_labels_within_strata(
     *,
     blocks: Sequence[Any] | None = None,
     random_state: int | np.random.Generator | None = None,
+    n_permutations: int | None = None,
 ) -> np.ndarray:
     """Permute labels without moving any of them across a stratum.
 
@@ -593,17 +595,22 @@ def permute_labels_within_strata(
         One block per sample (e.g. the run), for a blocked design.
     random_state : int or numpy.random.Generator, optional
         Seed or generator for the draw.
+    n_permutations : int, optional
+        Number of permutations to draw reusing the stratum layout once.
+        When ``None`` (default), returns shape ``(n_samples,)``; when an
+        integer ``>= 1``, returns shape ``(n_permutations, n_samples)``.
 
     Returns
     -------
     y_perm : np.ndarray
-        The permuted labels, aligned with *y*.
+        The permuted labels, aligned with *y* (1-D, or 2-D with leading axis
+        ``n_permutations`` when ``n_permutations`` is given).
 
     Raises
     ------
     ValueError
-        If a block holds more than one label, or no stratum holds two
-        exchangeable units with different labels.
+        If a block holds more than one label, no stratum holds two
+        exchangeable units with different labels, or ``n_permutations < 1``.
 
     Examples
     --------
@@ -612,12 +619,27 @@ def permute_labels_within_strata(
     >>> subjects = ["S1", "S1", "S1", "S2", "S2", "S2"]
     >>> y_perm = permute_labels_within_strata(y, subjects, random_state=0)
     """
-    draw, _ = _label_permuter(
-        np.asarray(y),
+    y_arr = np.asarray(y)
+    draw, _ = label_permuter(
+        y_arr,
         np.asarray(strata),
         None if blocks is None else np.asarray(blocks),
     )
-    return draw(np.random.default_rng(random_state))
+    rng = np.random.default_rng(random_state)
+    if n_permutations is None:
+        return draw(rng)
+    if (
+        isinstance(n_permutations, bool)
+        or not isinstance(n_permutations, int | np.integer)
+        or n_permutations < 1
+    ):
+        raise ValueError(
+            f"`n_permutations` must be an integer >= 1; got {n_permutations!r}."
+        )
+    out = np.empty((int(n_permutations), y_arr.size), dtype=y_arr.dtype)
+    for i in range(int(n_permutations)):
+        out[i] = draw(rng)
+    return out
 
 
 def _sample_variance_and_participation_ratio(

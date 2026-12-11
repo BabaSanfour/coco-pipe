@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import beta, binom, false_discovery_control, norm
 
-from coco_pipe.utils import _label_permuter, benjamini_hochberg
+from coco_pipe.utils import benjamini_hochberg, label_permuter
 
 from ._diagnostics import proba_columns
 from ._metrics import get_metric_spec
@@ -917,7 +917,7 @@ def _scheme_label_permuter(
         blocks = _metadata_values(
             chance.block_column, "Block column", groups, sample_metadata
         )
-    draw, exchange_ids = _label_permuter(y, strata, blocks)
+    draw, exchange_ids = label_permuter(y, strata, blocks)
     if unit != "sample":
         # A scored unit takes one label (or one mean target); the draw keeps it
         # one label only if the unit lies inside a single exchangeable unit.
