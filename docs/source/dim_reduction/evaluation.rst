@@ -588,7 +588,8 @@ statistical summaries directly from tables and arrays.
   spatiotemporal ``(n_subjects, n_times, n_space)`` with ``times`` and
   ``adjacency`` (a matrix is required whenever there is a spatial axis).
   The temporal mode requires ``adjacency=None``. It drops subjects
-  with non-finite values, reports each cluster's extent, peak location, mean difference, 95% confidence interval,
+  with non-finite values, reports each cluster's extent, peak location, member labels
+  (``regions``, spatial modes), mean difference, 95% confidence interval,
   Cohen's ``d_z``, cluster mass, and cluster p-value, and emits a single
   ``cluster_idx=0`` placeholder row when fewer than two finite subjects remain
   or no cluster exceeds the threshold.
