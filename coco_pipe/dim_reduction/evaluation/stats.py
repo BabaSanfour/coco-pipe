@@ -11,6 +11,8 @@ grouped_p_adjust
     Benjamini-Hochberg or Holm correction applied within table groups.
 attach_cluster_p
     Attach each unit's smallest significant cluster p and adjusted p to a table.
+cluster_passes
+    Clusters below alpha on their own p-value and on the adjusted one.
 cluster_p_adjust
     Correction across tested units of each unit's smallest cluster p-value.
 nested_cv_ols_r2
@@ -59,6 +61,7 @@ from .geometry import trajectory_separation
 __all__ = [
     "attach_cluster_p",
     "cluster_p_adjust",
+    "cluster_passes",
     "grouped_condition_stats",
     "grouped_p_adjust",
     "nested_cv_ols_r2",
@@ -415,6 +418,21 @@ def cluster_p_adjust(
         per_unit, group_cols, method=method, q_col=q_col, alpha=alpha
     )
     return table.merge(per_unit[[*keys, q_col]], on=keys, validate="many_to_one")
+
+
+def cluster_passes(
+    table: pd.DataFrame,
+    *,
+    p_col: str = "p_cluster",
+    q_col: str = "q_fdr",
+    alpha: float = 0.05,
+) -> pd.Series:
+    """Whether each row is below ``alpha`` on its cluster p and on its adjusted p.
+
+    The default columns are those of :func:`cluster_p_adjust`; rows without a
+    cluster have a ``NaN`` p-value and do not pass.
+    """
+    return table[p_col].lt(alpha) & table[q_col].lt(alpha)
 
 
 def attach_cluster_p(

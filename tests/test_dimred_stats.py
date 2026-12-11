@@ -13,6 +13,7 @@ from coco_pipe.dim_reduction.evaluation.stats import (
     _separation_auc,
     attach_cluster_p,
     cluster_p_adjust,
+    cluster_passes,
     grouped_condition_stats,
     grouped_p_adjust,
     paired_condition_stats,
@@ -867,6 +868,7 @@ def test_cluster_p_adjust():
     )
     out = cluster_p_adjust(table, ["unit"])
     np.testing.assert_allclose(out["q_fdr"], [0.02, 0.02, 1.0, np.nan], equal_nan=True)
+    assert cluster_passes(out).tolist() == [True, True, False, False]
 
 
 def test_permutation_cluster_1samp_table_temporal():

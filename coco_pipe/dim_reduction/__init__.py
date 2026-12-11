@@ -59,6 +59,7 @@ from .evaluation.metrics import (
 from .evaluation.stats import (
     attach_cluster_p,
     cluster_p_adjust,
+    cluster_passes,
     grouped_condition_stats,
     grouped_p_adjust,
     nested_cv_ols_r2,
@@ -155,6 +156,7 @@ __all__ = [
     "build_fit_request",
     "build_record",
     "cluster_p_adjust",
+    "cluster_passes",
     "component_stability",
     "compute_coranking_matrix",
     "compute_mrre",
