@@ -1586,6 +1586,28 @@ def _check_splits(name: str, value: int) -> int:
     return int(value)
 
 
+def _cv_splits(
+    idx: np.ndarray,
+    n_splits: int,
+    strata: np.ndarray | None,
+    random_state: int | None,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Build KFold or StratifiedKFold train/test index pairs for ``idx``."""
+    if strata is None:
+        cv = KFold(n_splits=n_splits, shuffle=True, random_state=random_state)
+        return list(cv.split(idx))
+    cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
+    # Rare strata with fewer than n_splits trials are still split across distinct folds
+    # so every trial is held out once; suppress scikit-learn's small-class warning here.
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message="The least populated class in y has only",
+            category=UserWarning,
+        )
+        return list(cv.split(idx, strata[idx]))
+
+
 def nested_cv_ols_r2(
     X: np.ndarray,
     y: np.ndarray,
@@ -1681,24 +1703,17 @@ def nested_cv_ols_r2(
     y0 = np.where(np.isfinite(y_arr), y_arr, 0.0)
     xd = np.concatenate([np.ones((n_cand, n_samples, n_times, 1)), x0], axis=3)
 
-    def _split(idx: np.ndarray, n_splits: int):
-        if strata_arr is None:
-            cv = KFold(n_splits=n_splits, shuffle=True, random_state=random_state)
-            return cv.split(idx)
-        cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
-        return cv.split(idx, strata_arr[idx])
-
     all_idx = np.arange(n_samples)
     n_targets = y_arr.shape[2]
     ss = np.zeros((2, n_cand + 1, n_times, n_targets), dtype=float)
     selected_idx: list[np.ndarray] = []
 
-    for train, test in _split(all_idx, outer_k):
+    for train, test in _cv_splits(all_idx, outer_k, strata_arr, random_state):
         if n_cand == 1:
             best = np.zeros(n_targets, dtype=np.intp)
         else:
             inner_ss = np.zeros((2, n_cand, n_times, n_targets), dtype=float)
-            for i_tr, i_te in _split(train, inner_k):
+            for i_tr, i_te in _cv_splits(train, inner_k, strata_arr, random_state):
                 for c in range(n_cand):
                     res_ss, tot_ss = _ols_fold_ss(
                         xd[c], y0, masks[c], train[i_tr], train[i_te]
