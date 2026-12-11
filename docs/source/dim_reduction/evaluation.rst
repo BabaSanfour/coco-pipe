@@ -604,6 +604,12 @@ statistical summaries directly from tables and arrays.
   n_times, n_features)`` and targets ``(n_samples, n_times, n_targets)``,
   masking non-finite ``(sample, time)`` pairs and selecting one candidate per
   outer fold and target by inner cross-validation over ``selection_mask``.
+- :func:`~coco_pipe.dim_reduction.evaluation.stats.permutation_familywise_separation_auc`
+  (re-exported with :func:`~coco_pipe.dim_reduction.evaluation.stats.permutation_null_separation_auc`
+  and :class:`~coco_pipe.dim_reduction.evaluation.result.TrajectoryResult` from
+  :mod:`coco_pipe.dim_reduction`) vectorizes ``method="centroid"`` across
+  permutations for pooled and ``per_subject=True`` contrasts and supports
+  threaded parallelism via ``n_jobs``.
 
 .. code-block:: python
 

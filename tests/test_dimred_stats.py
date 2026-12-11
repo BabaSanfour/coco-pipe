@@ -4,16 +4,21 @@ import pytest
 from scipy.sparse import csr_array
 from scipy.stats import t
 
-from coco_pipe.dim_reduction.evaluation.result import TrajectoryResult
+from coco_pipe.dim_reduction import (
+    TrajectoryResult,
+    permutation_familywise_separation_auc,
+    permutation_null_separation_auc,
+)
 from coco_pipe.dim_reduction.evaluation.stats import (
+    _separation_auc,
     cluster_p_adjust,
     grouped_condition_stats,
     grouped_p_adjust,
     paired_condition_stats,
     permutation_cluster_1samp_table,
-    permutation_familywise_separation_auc,
-    permutation_null_separation_auc,
+    window_mask,
 )
+from coco_pipe.utils import permute_labels_within_strata
 
 
 def test_paired_condition_stats():
@@ -479,6 +484,150 @@ def test_familywise_results_must_be_aligned():
         permutation_familywise_separation_auc(
             _band_family(effect=0.0), CONTRASTS, strata=strata[:-1], n_perm=5
         )
+
+
+def _reference_familywise_auc(
+    results, contrasts, strata, n_perm, seed, window=None, per_subject=False
+):
+    rng = np.random.default_rng(seed)
+    members = list(results.items())
+    ref = members[0][1]
+    strata_arr = np.asarray(strata)
+    shared = strata_arr.ndim == 1
+    strata_rows = [strata_arr] if shared else list(strata_arr)
+    _, codes = ref._condition_coding()
+    coded = [
+        (ref._condition_codes_of(a), ref._condition_codes_of(b)) for a, b in contrasts
+    ]
+    masks = [window_mask(m.times, window) for _, m in members]
+
+    def eval_one(labels_per_c):
+        return np.array(
+            [
+                [
+                    _separation_auc(m, lbl, a, b, "centroid", mask, per_subject)
+                    for (a, b), lbl in zip(coded, labels_per_c, strict=True)
+                ]
+                for (_, m), mask in zip(members, masks, strict=True)
+            ]
+        )
+
+    observed = eval_one([codes] * len(coded))
+    null_aucs = np.empty((n_perm, len(members), len(coded)), dtype=float)
+    for i in range(n_perm):
+        draws = [
+            permute_labels_within_strata(codes, row, random_state=rng)
+            for row in strata_rows
+        ]
+        null_aucs[i] = eval_one(draws * len(coded) if shared else draws)
+    null_mean = null_aucs.mean(axis=0)
+    null_sd = null_aucs.std(axis=0, ddof=1)
+    z = (observed - null_mean) / null_sd
+    max_null = ((null_aucs - null_mean) / null_sd).max(axis=(1, 2))
+    p_fwer = np.array(
+        [
+            (1 + np.sum(max_null >= z[m, c])) / (n_perm + 1)
+            for m in range(len(members))
+            for c in range(len(coded))
+        ]
+    )
+    return (
+        {
+            "observed_auc": observed.ravel(),
+            "null_mean": null_mean.ravel(),
+            "null_sd": null_sd.ravel(),
+            "z": z.ravel(),
+        },
+        p_fwer,
+        max_null,
+        null_aucs,
+    )
+
+
+@pytest.mark.parametrize("per_subject", [False, True])
+def test_vectorized_familywise_auc_matches_reference_and_parallel(per_subject):
+    r1, subjects, subject_class = _speed_by_class(0.8, seed=1)
+    r2, _, _ = _speed_by_class(0.0, seed=2)
+    family = {"alpha": r1, "beta": r2}
+    contrasts = [SPEED, (["fast-easy", "slow-easy"], ["fast-hard", "slow-hard"])]
+    strata = [subject_class, subjects] if per_subject else subjects
+    window = (0.1, 0.8) if per_subject else None
+
+    ref_cols, ref_p, ref_max, ref_null = _reference_familywise_auc(
+        family, contrasts, strata, 25, seed=17, window=window, per_subject=per_subject
+    )
+    tbl1, max1, null1 = permutation_familywise_separation_auc(
+        family,
+        contrasts,
+        strata=strata,
+        n_perm=25,
+        rng=np.random.default_rng(17),
+        window=window,
+        per_subject=per_subject,
+        n_jobs=1,
+    )
+    tbl2, max2, null2 = permutation_familywise_separation_auc(
+        family,
+        contrasts,
+        strata=strata,
+        n_perm=25,
+        rng=np.random.default_rng(17),
+        window=window,
+        per_subject=per_subject,
+        n_jobs=2,
+    )
+    np.testing.assert_allclose(null1, ref_null, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(max1, ref_max, rtol=1e-12, atol=1e-12)
+    for col, expected in ref_cols.items():
+        np.testing.assert_allclose(tbl1[col], expected, rtol=1e-12, atol=1e-12)
+    np.testing.assert_array_equal(tbl1["p_fwer"], ref_p)
+    pd.testing.assert_frame_equal(tbl2, tbl1)
+    np.testing.assert_array_equal(max2, max1)
+    np.testing.assert_array_equal(null2, null1)
+
+
+def test_familywise_non_centroid_parallel_and_batch_permuter():
+    family = _band_family(effect=1.0)
+    strata = family["alpha"].subjects
+    t1, m1, n1 = permutation_familywise_separation_auc(
+        family,
+        CONTRASTS,
+        strata=strata,
+        n_perm=10,
+        rng=np.random.default_rng(3),
+        method="within_between_ratio",
+        n_jobs=1,
+    )
+    t2, m2, n2 = permutation_familywise_separation_auc(
+        family,
+        CONTRASTS,
+        strata=strata,
+        n_perm=10,
+        rng=np.random.default_rng(3),
+        method="within_between_ratio",
+        n_jobs=2,
+    )
+    pd.testing.assert_frame_equal(t2, t1)
+    np.testing.assert_array_equal(m2, m1)
+    np.testing.assert_array_equal(n2, n1)
+    with pytest.raises(ValueError, match="n_jobs"):
+        permutation_familywise_separation_auc(
+            family, CONTRASTS, strata=strata, n_perm=5, n_jobs=0
+        )
+
+    y = np.tile([0, 1, 2], 6)
+    s = np.repeat(np.arange(6), 3)
+    batch = permute_labels_within_strata(
+        y, s, random_state=np.random.default_rng(9), n_permutations=6
+    )
+    rng_ref = np.random.default_rng(9)
+    singles = np.array(
+        [permute_labels_within_strata(y, s, random_state=rng_ref) for _ in range(6)]
+    )
+    np.testing.assert_array_equal(batch, singles)
+    for bad in (0, -1, True):
+        with pytest.raises(ValueError, match="n_permutations"):
+            permute_labels_within_strata(y, s, n_permutations=bad)
 
 
 # --- grouped BH-FDR and one-sample cluster permutation tables -------------------
