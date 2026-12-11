@@ -69,6 +69,7 @@ __all__ = [
     "get_package_version_with_commit",
     "holm",
     "import_optional_dependency",
+    "label_permuter",
     "permute_labels_within_strata",
     "resolve_n_jobs",
     "run_task_batch",
@@ -482,7 +483,7 @@ def run_task_batch(
     )
 
 
-def _label_permuter(
+def label_permuter(
     y: np.ndarray,
     strata: np.ndarray,
     blocks: np.ndarray | None = None,
@@ -565,6 +566,9 @@ def _label_permuter(
     return draw, exchange_ids
 
 
+_label_permuter = label_permuter
+
+
 def permute_labels_within_strata(
     y: Sequence[Any],
     strata: Sequence[Any],
@@ -619,7 +623,7 @@ def permute_labels_within_strata(
     >>> y_perm = permute_labels_within_strata(y, subjects, random_state=0)
     """
     y_arr = np.asarray(y)
-    draw, _ = _label_permuter(
+    draw, _ = label_permuter(
         y_arr,
         np.asarray(strata),
         None if blocks is None else np.asarray(blocks),

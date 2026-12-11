@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 
 import warnings
 from collections.abc import Hashable, Mapping, Sequence
+from functools import partial
 from itertools import combinations
 from typing import Any
 
@@ -46,9 +47,9 @@ from sklearn.model_selection import KFold, StratifiedKFold
 from threadpoolctl import threadpool_limits
 
 from coco_pipe.utils import (
-    _label_permuter,
     benjamini_hochberg,
     holm,
+    label_permuter,
     permute_labels_within_strata,
     resolve_n_jobs,
 )
@@ -859,6 +860,56 @@ def _run_threaded(tasks: Sequence[Any], fn: Any, n_workers: int) -> list[Any]:
         )
 
 
+def _centered_trajectory_matrix(
+    trajectories: np.ndarray,
+) -> tuple[np.ndarray, int]:
+    """Shift trajectories by trial 0 and return the 2D array and chunk size."""
+    arr = np.array(trajectories, dtype=float, order="C")
+    arr -= arr[0]
+    n_trials = arr.shape[0]
+    chunk = max(1, min(256, 2_000_000 // max(n_trials, 1)))
+    return arr.reshape(n_trials, -1), chunk
+
+
+def _centroid_subject_aucs(
+    item: tuple[Any, np.ndarray],
+    result: TrajectoryResult,
+    mask: np.ndarray,
+    times_m: np.ndarray,
+    n_dims: int,
+    luts: Sequence[tuple[np.ndarray, np.ndarray]],
+    label_batches: Sequence[np.ndarray],
+    n_draws: int,
+) -> np.ndarray:
+    subj, rows = item
+    x_2d, chunk = _centered_trajectory_matrix(result.trajectories[rows][:, mask, :])
+    out = np.empty((n_draws, len(luts)), dtype=float)
+    for c, ((lut_a, lut_b), labels) in enumerate(zip(luts, label_batches, strict=True)):
+        sub_labels = labels[:, rows]
+        for start in range(0, n_draws, chunk):
+            stop = min(start + chunk, n_draws)
+            out[start:stop, c] = _centroid_chunk_aucs(
+                x_2d, times_m, n_dims, sub_labels[start:stop], lut_a, lut_b, subj
+            )
+    return out
+
+
+def _centroid_chunk_task(
+    task: tuple[int, int, int],
+    x_2d: np.ndarray,
+    times_m: np.ndarray,
+    n_dims: int,
+    luts: Sequence[tuple[np.ndarray, np.ndarray]],
+    label_batches: Sequence[np.ndarray],
+) -> tuple[int, int, int, np.ndarray]:
+    c, start, stop = task
+    lut_a, lut_b = luts[c]
+    vals = _centroid_chunk_aucs(
+        x_2d, times_m, n_dims, label_batches[c][start:stop], lut_a, lut_b
+    )
+    return c, start, stop, vals
+
+
 def _centroid_member_aucs(
     result: TrajectoryResult,
     mask: np.ndarray,
@@ -878,61 +929,36 @@ def _centroid_member_aucs(
             (subj, np.flatnonzero(result.subjects == subj))
             for subj in np.unique(result.subjects)
         ]
-
-        def _subject_aucs(item: tuple[Any, np.ndarray]) -> np.ndarray:
-            subj, rows = item
-            x_s = np.array(
-                result.trajectories[rows][:, mask, :], dtype=float, order="C"
-            )
-            # Contrast weights sum to zero, so shifting by trial 0 preserves differences
-            # and reduces cancellation.
-            x_s -= x_s[0]
-            x_2d = x_s.reshape(rows.size, times_m.size * n_dims)
-            chunk = max(1, min(256, 2_000_000 // max(rows.size, 1)))
-            out = np.empty((n_draws, n_contrasts), dtype=float)
-            for c, ((lut_a, lut_b), labels) in enumerate(
-                zip(luts, label_batches, strict=True)
-            ):
-                sub_labels = labels[:, rows]
-                for start in range(0, n_draws, chunk):
-                    stop = min(start + chunk, n_draws)
-                    out[start:stop, c] = _centroid_chunk_aucs(
-                        x_2d,
-                        times_m,
-                        n_dims,
-                        sub_labels[start:stop],
-                        lut_a,
-                        lut_b,
-                        subj,
-                    )
-            return out
-
-        return np.sum(_run_threaded(subject_rows, _subject_aucs, n_workers), axis=0) / (
+        worker = partial(
+            _centroid_subject_aucs,
+            result=result,
+            mask=mask,
+            times_m=times_m,
+            n_dims=n_dims,
+            luts=luts,
+            label_batches=label_batches,
+            n_draws=n_draws,
+        )
+        return np.sum(_run_threaded(subject_rows, worker, n_workers), axis=0) / (
             len(subject_rows)
         )
 
-    x_m = np.array(result.trajectories[:, mask, :], dtype=float, order="C")
-    # Contrast weights sum to zero, so shifting by trial 0 preserves differences
-    # and reduces cancellation.
-    x_m -= x_m[0]
-    x_2d = x_m.reshape(x_m.shape[0], times_m.size * n_dims)
-    chunk = max(1, min(256, 2_000_000 // max(x_m.shape[0], 1)))
+    x_2d, chunk = _centered_trajectory_matrix(result.trajectories[:, mask, :])
     tasks = [
         (c, start, min(start + chunk, n_draws))
         for c in range(n_contrasts)
         for start in range(0, n_draws, chunk)
     ]
-
-    def _chunk_task(task: tuple[int, int, int]) -> tuple[int, int, int, np.ndarray]:
-        c, start, stop = task
-        lut_a, lut_b = luts[c]
-        vals = _centroid_chunk_aucs(
-            x_2d, times_m, n_dims, label_batches[c][start:stop], lut_a, lut_b
-        )
-        return c, start, stop, vals
-
+    worker = partial(
+        _centroid_chunk_task,
+        x_2d=x_2d,
+        times_m=times_m,
+        n_dims=n_dims,
+        luts=luts,
+        label_batches=label_batches,
+    )
     out = np.empty((n_draws, n_contrasts), dtype=float)
-    for c, start, stop, vals in _run_threaded(tasks, _chunk_task, n_workers):
+    for c, start, stop, vals in _run_threaded(tasks, worker, n_workers):
         out[start:stop, c] = vals
     return out
 
@@ -1176,6 +1202,180 @@ def permutation_null_separation_auc(
     return observed, null, float((1 + np.sum(null >= observed)) / (n_perm + 1))
 
 
+def _prepare_familywise_design(
+    members: Sequence[tuple[Hashable, TrajectoryResult]],
+    contrasts: Sequence[tuple[Any, Any]],
+    strata: Any,
+    blocks: Any,
+    per_subject: bool,
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    list[tuple[str, np.ndarray, np.ndarray]],
+    list[tuple[np.ndarray, np.ndarray]],
+    bool,
+    list[np.ndarray],
+    list[np.ndarray | None],
+]:
+    reference = members[0][1]
+    for key, member in members[1:]:
+        if not (
+            np.array_equal(member.subjects, reference.subjects)
+            and np.array_equal(member.conditions, reference.conditions)
+        ):
+            raise ValueError(
+                f"Result {key!r} does not hold the subjects and conditions of "
+                f"{members[0][0]!r} in the same order."
+            )
+    strata_rows = np.asarray(strata)
+    shared_strata = strata_rows.ndim == 1
+    if not shared_strata and strata_rows.shape[0] != len(contrasts):
+        raise ValueError(
+            f"`strata` must have one row, or one row per contrast "
+            f"({len(contrasts)}); got shape {strata_rows.shape}."
+        )
+    strata_per_contrast = [
+        _check_strata(reference, row, per_subject)
+        for row in (strata_rows[None] if shared_strata else strata_rows)
+    ]
+    shared_blocks, blocks_per_contrast = _parse_blocks(
+        reference, blocks, len(contrasts)
+    )
+    shared = shared_strata and shared_blocks
+    if not shared:
+        if shared_strata:
+            strata_per_contrast = strata_per_contrast * len(contrasts)
+        if shared_blocks:
+            blocks_per_contrast = blocks_per_contrast * len(contrasts)
+    _, codes = reference._condition_coding()
+    n_cond = int(codes.max()) + 1
+    codes_small = codes.astype(np.min_scalar_type(n_cond - 1))
+    coded = [
+        (
+            _contrast_name(group_a, group_b),
+            reference._condition_codes_of(group_a),
+            reference._condition_codes_of(group_b),
+        )
+        for group_a, group_b in contrasts
+    ]
+    for (name, a, b), row in zip(
+        coded,
+        strata_per_contrast * len(coded) if shared else strata_per_contrast,
+        strict=True,
+    ):
+        _check_swappable(codes, a, b, row, repr(name))
+    luts = [_contrast_luts(n_cond, a, b) for _, a, b in coded]
+    return (
+        codes,
+        codes_small,
+        coded,
+        luts,
+        shared,
+        strata_per_contrast,
+        blocks_per_contrast,
+    )
+
+
+def _draw_familywise_permutations(
+    codes_small: np.ndarray,
+    luts: Sequence[tuple[np.ndarray, np.ndarray]],
+    shared: bool,
+    strata_per_contrast: Sequence[np.ndarray],
+    blocks_per_contrast: Sequence[np.ndarray | None],
+    n_perm: int,
+    rng: np.random.Generator,
+) -> list[np.ndarray]:
+    if shared:
+        b_row = blocks_per_contrast[0]
+        perm_y = (
+            _contrast_group_codes(codes_small, *luts[0])
+            if b_row is not None and len(luts) == 1
+            else codes_small
+        )
+        permuters = [label_permuter(perm_y, strata_per_contrast[0], b_row)[0]]
+    else:
+        permuters = [
+            label_permuter(
+                codes_small
+                if b_row is None
+                else _contrast_group_codes(codes_small, lut_a, lut_b),
+                s_row,
+                b_row,
+            )[0]
+            for (lut_a, lut_b), s_row, b_row in zip(
+                luts, strata_per_contrast, blocks_per_contrast, strict=True
+            )
+        ]
+    perm_draws = [
+        np.empty((n_perm, codes_small.size), dtype=codes_small.dtype) for _ in permuters
+    ]
+    for i in range(n_perm):
+        for s, draw in enumerate(permuters):
+            perm_draws[s][i] = draw(rng)
+    return perm_draws * len(luts) if shared else perm_draws
+
+
+def _eval_non_centroid_perm(
+    i: int,
+    member: TrajectoryResult,
+    mask: np.ndarray,
+    coded: Sequence[tuple[str, np.ndarray, np.ndarray]],
+    perm_labels: Sequence[np.ndarray],
+    method: str,
+    per_subject: bool,
+) -> list[float]:
+    return [
+        _separation_auc(member, perm_labels[c][i], a, b, method, mask, per_subject)
+        for c, (_, a, b) in enumerate(coded)
+    ]
+
+
+def _evaluate_familywise_aucs(
+    members: Sequence[tuple[Hashable, TrajectoryResult]],
+    masks: Mapping[Hashable, np.ndarray],
+    codes: np.ndarray,
+    codes_small: np.ndarray,
+    coded: Sequence[tuple[str, np.ndarray, np.ndarray]],
+    luts: Sequence[tuple[np.ndarray, np.ndarray]],
+    perm_labels: Sequence[np.ndarray],
+    method: str,
+    per_subject: bool,
+    n_perm: int,
+    n_workers: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    obs_labels = [codes_small[None]] * len(coded)
+    observed = np.empty((len(members), len(coded)), dtype=float)
+    null_aucs = np.empty((n_perm, len(members), len(coded)), dtype=float)
+    for m, (key, member) in enumerate(members):
+        mask = masks[key]
+        if method == "centroid" and np.isfinite(member.trajectories[:, mask, :]).all():
+            observed[m] = _centroid_member_aucs(
+                member, mask, luts, obs_labels, per_subject, 1
+            )[0]
+            null_aucs[:, m, :] = _centroid_member_aucs(
+                member, mask, luts, perm_labels, per_subject, n_workers
+            )
+        else:
+            observed[m] = [
+                _separation_auc(member, codes, a, b, method, mask, per_subject)
+                for _, a, b in coded
+            ]
+            worker = partial(
+                _eval_non_centroid_perm,
+                member=member,
+                mask=mask,
+                coded=coded,
+                perm_labels=perm_labels,
+                method=method,
+                per_subject=per_subject,
+            )
+            null_aucs[:, m, :] = _run_threaded(range(n_perm), worker, n_workers)
+    for m, (key, _) in enumerate(members):
+        for c, (name, _, _) in enumerate(coded):
+            _check_finite(observed[m, c], null_aucs[:, m, c], f"{key!r}, {name!r}")
+    return observed, null_aucs
+
+
 def permutation_familywise_separation_auc(
     results: Mapping[Hashable, TrajectoryResult],
     contrasts: Sequence[tuple[Any, Any]],
@@ -1279,122 +1479,33 @@ def permutation_familywise_separation_auc(
     n_workers = resolve_n_jobs(n_jobs)
     if rng is None:
         rng = np.random.default_rng(0)
-
     members = list(results.items())
-    reference = members[0][1]
-    for key, member in members[1:]:
-        if not (
-            np.array_equal(member.subjects, reference.subjects)
-            and np.array_equal(member.conditions, reference.conditions)
-        ):
-            raise ValueError(
-                f"Result {key!r} does not hold the subjects and conditions of "
-                f"{members[0][0]!r} in the same order."
-            )
-
-    strata_rows = np.asarray(strata)
-    shared_strata = strata_rows.ndim == 1
-    if not shared_strata and strata_rows.shape[0] != len(contrasts):
-        raise ValueError(
-            f"`strata` must have one row, or one row per contrast "
-            f"({len(contrasts)}); got shape {strata_rows.shape}."
-        )
-    strata_per_contrast = [
-        _check_strata(reference, row, per_subject)
-        for row in (strata_rows[None] if shared_strata else strata_rows)
-    ]
-    shared_blocks, blocks_per_contrast = _parse_blocks(
-        reference, blocks, len(contrasts)
-    )
-    shared = shared_strata and shared_blocks
-    if not shared:
-        if shared_strata:
-            strata_per_contrast = strata_per_contrast * len(contrasts)
-        if shared_blocks:
-            blocks_per_contrast = blocks_per_contrast * len(contrasts)
-
-    _, codes = reference._condition_coding()
-    n_cond = int(codes.max()) + 1
-    codes_small = codes.astype(np.min_scalar_type(n_cond - 1))
-    coded = [
-        (
-            _contrast_name(group_a, group_b),
-            reference._condition_codes_of(group_a),
-            reference._condition_codes_of(group_b),
-        )
-        for group_a, group_b in contrasts
-    ]
-    for (name, a, b), row in zip(
+    (
+        codes,
+        codes_small,
         coded,
-        strata_per_contrast * len(coded) if shared else strata_per_contrast,
-        strict=True,
-    ):
-        _check_swappable(codes, a, b, row, repr(name))
+        luts,
+        shared,
+        strata_per_contrast,
+        blocks_per_contrast,
+    ) = _prepare_familywise_design(members, contrasts, strata, blocks, per_subject)
     masks = {key: window_mask(member.times, window) for key, member in members}
-
-    luts = [_contrast_luts(n_cond, a, b) for _, a, b in coded]
-    if shared:
-        b_row = blocks_per_contrast[0]
-        perm_y = (
-            _contrast_group_codes(codes_small, *luts[0])
-            if b_row is not None and len(coded) == 1
-            else codes_small
-        )
-        permuters = [_label_permuter(perm_y, strata_per_contrast[0], b_row)[0]]
-    else:
-        permuters = [
-            _label_permuter(
-                codes_small
-                if b_row is None
-                else _contrast_group_codes(codes_small, lut_a, lut_b),
-                s_row,
-                b_row,
-            )[0]
-            for (lut_a, lut_b), s_row, b_row in zip(
-                luts, strata_per_contrast, blocks_per_contrast, strict=True
-            )
-        ]
-    perm_draws = [
-        np.empty((n_perm, codes_small.size), dtype=codes_small.dtype) for _ in permuters
-    ]
-    for i in range(n_perm):
-        for s, draw in enumerate(permuters):
-            perm_draws[s][i] = draw(rng)
-    perm_labels = perm_draws * len(coded) if shared else perm_draws
-    obs_labels = [codes_small[None]] * len(coded)
-
-    observed = np.empty((len(members), len(coded)), dtype=float)
-    null_aucs = np.empty((n_perm, len(members), len(coded)), dtype=float)
-    for m, (key, member) in enumerate(members):
-        mask = masks[key]
-        if method == "centroid" and np.isfinite(member.trajectories[:, mask, :]).all():
-            observed[m] = _centroid_member_aucs(
-                member, mask, luts, obs_labels, per_subject, 1
-            )[0]
-            null_aucs[:, m, :] = _centroid_member_aucs(
-                member, mask, luts, perm_labels, per_subject, n_workers
-            )
-        else:
-            observed[m] = [
-                _separation_auc(member, codes, a, b, method, mask, per_subject)
-                for _, a, b in coded
-            ]
-
-            def _eval_perm(
-                i: int, _member: TrajectoryResult = member, _mask: np.ndarray = mask
-            ) -> list[float]:
-                return [
-                    _separation_auc(
-                        _member, perm_labels[c][i], a, b, method, _mask, per_subject
-                    )
-                    for c, (_, a, b) in enumerate(coded)
-                ]
-
-            null_aucs[:, m, :] = _run_threaded(range(n_perm), _eval_perm, n_workers)
-    for m, (key, _) in enumerate(members):
-        for c, (name, _, _) in enumerate(coded):
-            _check_finite(observed[m, c], null_aucs[:, m, c], f"{key!r}, {name!r}")
-
+    perm_labels = _draw_familywise_permutations(
+        codes_small, luts, shared, strata_per_contrast, blocks_per_contrast, n_perm, rng
+    )
+    observed, null_aucs = _evaluate_familywise_aucs(
+        members,
+        masks,
+        codes,
+        codes_small,
+        coded,
+        luts,
+        perm_labels,
+        method,
+        per_subject,
+        n_perm,
+        n_workers,
+    )
     null_mean = null_aucs.mean(axis=0)
     null_sd = null_aucs.std(axis=0, ddof=1)
     constant = np.argwhere(null_sd == 0)
