@@ -56,7 +56,6 @@ from .evaluation.metrics import (
     shepard_diagram_data,
     trustworthiness,
 )
-from .evaluation.result import TrajectoryResult
 from .evaluation.stats import (
     cluster_p_adjust,
     grouped_condition_stats,
@@ -64,8 +63,6 @@ from .evaluation.stats import (
     nested_cv_ols_r2,
     paired_condition_stats,
     permutation_cluster_1samp_table,
-    permutation_familywise_separation_auc,
-    permutation_null_separation_auc,
     window_mask,
 )
 from .evaluation.velocity import compute_velocity_fields
@@ -149,7 +146,6 @@ __all__ = [
     "PCAReducer",
     "SpectralEmbeddingReducer",
     "TSNEReducer",
-    "TrajectoryResult",
     "apply_pca_score_baseline",
     "build_auto_pooled_eval_spec",
     "build_availability_record",
@@ -177,8 +173,6 @@ __all__ = [
     "paired_condition_stats",
     "parse_eval_specs",
     "permutation_cluster_1samp_table",
-    "permutation_familywise_separation_auc",
-    "permutation_null_separation_auc",
     "prepare_eval_inputs",
     "project_basis",
     "projected_explained_variance",

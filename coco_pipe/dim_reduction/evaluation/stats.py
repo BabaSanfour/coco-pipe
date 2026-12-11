@@ -821,6 +821,8 @@ def _centroid_member_aucs(
             x_s = np.array(
                 result.trajectories[rows][:, mask, :], dtype=float, order="C"
             )
+            # Contrast weights sum to zero, so shifting by trial 0 preserves differences
+            # and reduces cancellation.
             x_s -= x_s[0]
             x_2d = x_s.reshape(rows.size, times_m.size * n_dims)
             chunk = max(1, min(256, 2_000_000 // max(rows.size, 1)))
@@ -847,6 +849,8 @@ def _centroid_member_aucs(
         )
 
     x_m = np.array(result.trajectories[:, mask, :], dtype=float, order="C")
+    # Contrast weights sum to zero, so shifting by trial 0 preserves differences
+    # and reduces cancellation.
     x_m -= x_m[0]
     x_2d = x_m.reshape(x_m.shape[0], times_m.size * n_dims)
     chunk = max(1, min(256, 2_000_000 // max(x_m.shape[0], 1)))
@@ -868,6 +872,66 @@ def _centroid_member_aucs(
     for c, start, stop, vals in _run_threaded(tasks, _chunk_task, n_workers):
         out[start:stop, c] = vals
     return out
+
+
+def _check_blocks(result: TrajectoryResult, blocks: Any) -> np.ndarray:
+    """Return ``blocks`` as one value per trajectory."""
+    arr = np.asarray(blocks)
+    if arr.shape != result.subjects.shape:
+        raise ValueError(
+            f"`blocks` must hold one value per trajectory "
+            f"{result.subjects.shape}; got shape {arr.shape}."
+        )
+    return arr
+
+
+def _parse_blocks(
+    result: TrajectoryResult, blocks: Any, n_contrasts: int
+) -> tuple[bool, list[np.ndarray | None]]:
+    """Parse ``blocks`` into ``(shared, per_contrast_blocks)``."""
+    if blocks is None:
+        return True, [None]
+    if isinstance(blocks, (str, bytes)):
+        raise ValueError(
+            f"`blocks` must hold one value per trajectory {result.subjects.shape} "
+            f"or one entry per contrast ({n_contrasts}); got {type(blocks).__name__}."
+        )
+    if isinstance(blocks, np.ndarray) and blocks.ndim == 2:
+        if blocks.shape[0] != n_contrasts:
+            raise ValueError(
+                f"`blocks` must have one row, or one row per contrast "
+                f"({n_contrasts}); got shape {blocks.shape}."
+            )
+        return False, [_check_blocks(result, row) for row in blocks]
+    if isinstance(blocks, Sequence) and len(blocks) > 0:
+        items = list(blocks)
+        per_contrast = all(
+            item is None or (not isinstance(item, (str, bytes)) and np.ndim(item) == 1)
+            for item in items
+        )
+        if per_contrast:
+            if len(items) != n_contrasts:
+                raise ValueError(
+                    f"`blocks` must have one row, or one row per contrast "
+                    f"({n_contrasts}); got {len(items)} entries."
+                )
+            return False, [
+                None if item is None else _check_blocks(result, item) for item in items
+            ]
+    return True, [_check_blocks(result, blocks)]
+
+
+def _contrast_group_codes(
+    codes: np.ndarray, lut_a: np.ndarray, lut_b: np.ndarray
+) -> np.ndarray:
+    """Collapse condition codes to representative codes for group a, group b, other."""
+    in_a = lut_a[codes]
+    in_b = lut_b[codes]
+    rep_a = int(np.flatnonzero(lut_a)[0])
+    rep_b = int(np.flatnonzero(lut_b)[0])
+    outside = ~(in_a | in_b)
+    other = int(codes[outside][0]) if outside.any() else rep_a
+    return np.where(in_a, rep_a, np.where(in_b, rep_b, other)).astype(codes.dtype)
 
 
 def _check_strata(
@@ -1060,6 +1124,7 @@ def permutation_familywise_separation_auc(
     per_subject: bool = False,
     standardize: bool = True,
     n_jobs: int = 1,
+    blocks: Any | None = None,
 ) -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
     """Family-wise max-statistic test of separation AUC over results and contrasts.
 
@@ -1105,6 +1170,15 @@ def permutation_familywise_separation_auc(
         scale.
     n_jobs : int, default=1
         Number of parallel worker threads (``-1`` uses all CPUs).
+    blocks : array-like or sequence of array-like or None, optional
+        Block id per trajectory (for example a run id) passed to
+        :func:`~coco_pipe.utils.permute_labels_within_strata` so whole blocks
+        swap labels inside each stratum instead of individual trials. Pass one
+        1D array shared across all contrasts, or a sequence of length
+        ``len(contrasts)`` whose entries are each a 1D block array or ``None``
+        for trial-level shuffling on that contrast. When blocks apply to a
+        single contrast, condition labels are collapsed to that contrast's
+        group membership so each block only needs a single contrast group.
 
     Returns
     -------
@@ -1156,16 +1230,25 @@ def permutation_familywise_separation_auc(
             )
 
     strata_rows = np.asarray(strata)
-    shared = strata_rows.ndim == 1
-    if not shared and strata_rows.shape[0] != len(contrasts):
+    shared_strata = strata_rows.ndim == 1
+    if not shared_strata and strata_rows.shape[0] != len(contrasts):
         raise ValueError(
             f"`strata` must have one row, or one row per contrast "
             f"({len(contrasts)}); got shape {strata_rows.shape}."
         )
     strata_per_contrast = [
         _check_strata(reference, row, per_subject)
-        for row in (strata_rows[None] if shared else strata_rows)
+        for row in (strata_rows[None] if shared_strata else strata_rows)
     ]
+    shared_blocks, blocks_per_contrast = _parse_blocks(
+        reference, blocks, len(contrasts)
+    )
+    shared = shared_strata and shared_blocks
+    if not shared:
+        if shared_strata:
+            strata_per_contrast = strata_per_contrast * len(contrasts)
+        if shared_blocks:
+            blocks_per_contrast = blocks_per_contrast * len(contrasts)
 
     _, codes = reference._condition_coding()
     n_cond = int(codes.max()) + 1
@@ -1187,7 +1270,27 @@ def permutation_familywise_separation_auc(
     masks = {key: window_mask(member.times, window) for key, member in members}
 
     luts = [_contrast_luts(n_cond, a, b) for _, a, b in coded]
-    permuters = [_label_permuter(codes_small, row)[0] for row in strata_per_contrast]
+    if shared:
+        b_row = blocks_per_contrast[0]
+        perm_y = (
+            _contrast_group_codes(codes_small, *luts[0])
+            if b_row is not None and len(coded) == 1
+            else codes_small
+        )
+        permuters = [_label_permuter(perm_y, strata_per_contrast[0], b_row)[0]]
+    else:
+        permuters = [
+            _label_permuter(
+                codes_small
+                if b_row is None
+                else _contrast_group_codes(codes_small, lut_a, lut_b),
+                s_row,
+                b_row,
+            )[0]
+            for (lut_a, lut_b), s_row, b_row in zip(
+                luts, strata_per_contrast, blocks_per_contrast, strict=True
+            )
+        ]
     perm_draws = [
         np.empty((n_perm, codes_small.size), dtype=codes_small.dtype) for _ in permuters
     ]

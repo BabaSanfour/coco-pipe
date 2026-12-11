@@ -4,7 +4,7 @@ import pytest
 from scipy.sparse import csr_array
 from scipy.stats import t
 
-from coco_pipe.dim_reduction import (
+from coco_pipe.dim_reduction.evaluation import (
     TrajectoryResult,
     permutation_familywise_separation_auc,
     permutation_null_separation_auc,
@@ -487,19 +487,45 @@ def test_familywise_results_must_be_aligned():
 
 
 def _reference_familywise_auc(
-    results, contrasts, strata, n_perm, seed, window=None, per_subject=False
+    results,
+    contrasts,
+    strata,
+    n_perm,
+    seed,
+    window=None,
+    per_subject=False,
+    blocks=None,
 ):
     rng = np.random.default_rng(seed)
     members = list(results.items())
     ref = members[0][1]
     strata_arr = np.asarray(strata)
-    shared = strata_arr.ndim == 1
-    strata_rows = [strata_arr] if shared else list(strata_arr)
+    shared_strata = strata_arr.ndim == 1
+    strata_rows = [strata_arr] if shared_strata else list(strata_arr)
+    if blocks is None:
+        shared_blocks, block_rows = True, [None]
+    elif isinstance(blocks, list) and all(b is None or np.ndim(b) == 1 for b in blocks):
+        shared_blocks, block_rows = False, blocks
+    else:
+        shared_blocks, block_rows = True, [np.asarray(blocks)]
+    shared = shared_strata and shared_blocks
+    if not shared:
+        if shared_strata:
+            strata_rows = strata_rows * len(contrasts)
+        if shared_blocks:
+            block_rows = block_rows * len(contrasts)
     _, codes = ref._condition_coding()
     coded = [
         (ref._condition_codes_of(a), ref._condition_codes_of(b)) for a, b in contrasts
     ]
     masks = [window_mask(m.times, window) for _, m in members]
+
+    def collapsed(a, b):
+        in_a = np.isin(codes, a)
+        in_b = np.isin(codes, b) & ~in_a
+        outside = ~(in_a | in_b)
+        other = codes[outside][0] if outside.any() else a[0]
+        return np.where(in_a, a[0], np.where(in_b, b[0], other))
 
     def eval_one(labels_per_c):
         return np.array(
@@ -515,10 +541,28 @@ def _reference_familywise_auc(
     observed = eval_one([codes] * len(coded))
     null_aucs = np.empty((n_perm, len(members), len(coded)), dtype=float)
     for i in range(n_perm):
-        draws = [
-            permute_labels_within_strata(codes, row, random_state=rng)
-            for row in strata_rows
-        ]
+        if shared:
+            b_row = block_rows[0]
+            y_in = (
+                collapsed(*coded[0]) if b_row is not None and len(coded) == 1 else codes
+            )
+            draws = [
+                permute_labels_within_strata(
+                    y_in, strata_rows[0], blocks=b_row, random_state=rng
+                )
+            ]
+        else:
+            draws = [
+                permute_labels_within_strata(
+                    codes if b_row is None else collapsed(a, b),
+                    s_row,
+                    blocks=b_row,
+                    random_state=rng,
+                )
+                for (a, b), s_row, b_row in zip(
+                    coded, strata_rows, block_rows, strict=True
+                )
+            ]
         null_aucs[i] = eval_one(draws * len(coded) if shared else draws)
     null_mean = null_aucs.mean(axis=0)
     null_sd = null_aucs.std(axis=0, ddof=1)
@@ -628,6 +672,136 @@ def test_familywise_non_centroid_parallel_and_batch_permuter():
     for bad in (0, -1, True):
         with pytest.raises(ValueError, match="n_permutations"):
             permute_labels_within_strata(y, s, n_permutations=bad)
+
+
+def _blocked_speed_by_side(
+    speed_effect=0.0, side_effect=0.0, run_drift=0.0, seed=0, n_subjects=6
+):
+    """4 runs per subject (2 fast, 2 slow); each run mixes right and left trials."""
+    rng = np.random.default_rng(seed)
+    subjects, runs, conditions = [], [], []
+    rows = []
+    times = np.linspace(0, 1, 10)
+    for s in range(n_subjects):
+        sub = f"s{s}"
+        for r, speed in enumerate(("fast", "fast", "slow", "slow")):
+            run_id = f"{sub}_r{r}"
+            drift = rng.normal(0.0, run_drift, size=(1, 1, 3)) if run_drift else 0.0
+            for side in ("right", "right", "left", "left"):
+                subjects.append(sub)
+                runs.append(run_id)
+                conditions.append(f"{speed}-{side}")
+                x = rng.normal(size=(1, times.size, 3)) + drift
+                if speed == "fast":
+                    x[:, :, 0] += speed_effect
+                if side == "right":
+                    x[:, :, 1] += side_effect
+                rows.append(x[0])
+    traj = np.stack(rows, axis=0)
+    sub_arr = np.array(subjects)
+    run_arr = np.array(runs)
+    cond_arr = np.array(conditions)
+    res = TrajectoryResult(traj, times, sub_arr, cond_arr)
+    return res, sub_arr, run_arr, np.char.add(np.char.add(sub_arr, "|"), run_arr)
+
+
+def test_familywise_blocks_widen_null_under_block_drift():
+    fast_vs_slow = (["fast-right", "fast-left"], ["slow-right", "slow-left"])
+    res, subjects, runs, _ = _blocked_speed_by_side(
+        speed_effect=0.0, run_drift=4.0, seed=11
+    )
+    tbl_trial, _, _ = permutation_familywise_separation_auc(
+        {"band": res},
+        [fast_vs_slow],
+        strata=subjects,
+        n_perm=49,
+        rng=np.random.default_rng(7),
+        per_subject=True,
+    )
+    tbl_block, _, _ = permutation_familywise_separation_auc(
+        {"band": res},
+        [fast_vs_slow],
+        strata=subjects,
+        blocks=runs,
+        n_perm=49,
+        rng=np.random.default_rng(7),
+        per_subject=True,
+    )
+    assert tbl_block["null_mean"].iloc[0] > 2.0 * tbl_trial["null_mean"].iloc[0]
+    assert tbl_trial["p_fwer"].iloc[0] < 0.05
+    assert tbl_block["p_fwer"].iloc[0] > 0.1
+
+
+@pytest.mark.parametrize("per_subject", [False, True])
+def test_familywise_blocks_per_contrast_matches_reference(per_subject):
+    fast_vs_slow = (["fast-right", "fast-left"], ["slow-right", "slow-left"])
+    right_vs_left = (["fast-right", "slow-right"], ["fast-left", "slow-left"])
+    r1, subjects, runs, sub_run = _blocked_speed_by_side(
+        speed_effect=0.6, side_effect=0.8, run_drift=1.0, seed=3
+    )
+    r2, _, _, _ = _blocked_speed_by_side(
+        speed_effect=0.0, side_effect=0.0, run_drift=1.0, seed=4
+    )
+    family = {"alpha": r1, "beta": r2}
+    contrasts = [fast_vs_slow, right_vs_left]
+    strata = [subjects, sub_run]
+    blocks = [runs, None]
+
+    ref_cols, ref_p, ref_max, ref_null = _reference_familywise_auc(
+        family,
+        contrasts,
+        strata,
+        20,
+        seed=23,
+        per_subject=per_subject,
+        blocks=blocks,
+    )
+    tbl1, max1, null1 = permutation_familywise_separation_auc(
+        family,
+        contrasts,
+        strata=strata,
+        blocks=blocks,
+        n_perm=20,
+        rng=np.random.default_rng(23),
+        per_subject=per_subject,
+        n_jobs=1,
+    )
+    tbl2, max2, null2 = permutation_familywise_separation_auc(
+        family,
+        contrasts,
+        strata=strata,
+        blocks=blocks,
+        n_perm=20,
+        rng=np.random.default_rng(23),
+        per_subject=per_subject,
+        n_jobs=2,
+    )
+    np.testing.assert_allclose(null1, ref_null, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(max1, ref_max, rtol=1e-12, atol=1e-12)
+    for col, expected in ref_cols.items():
+        np.testing.assert_allclose(tbl1[col], expected, rtol=1e-12, atol=1e-12)
+    np.testing.assert_array_equal(tbl1["p_fwer"], ref_p)
+    pd.testing.assert_frame_equal(tbl2, tbl1)
+    np.testing.assert_array_equal(max2, max1)
+    np.testing.assert_array_equal(null2, null1)
+
+    with pytest.raises(ValueError, match="one row per contrast"):
+        permutation_familywise_separation_auc(
+            family, contrasts, strata=strata, blocks=[runs, None, None], n_perm=5
+        )
+    with pytest.raises(ValueError, match="one value per trajectory"):
+        permutation_familywise_separation_auc(
+            family, contrasts, strata=strata, blocks=[runs[:-1], None], n_perm=5
+        )
+    # A run mixes right and left, so using runs as blocks for right_vs_left fails.
+    with pytest.raises(ValueError, match="more than one label"):
+        permutation_familywise_separation_auc(
+            {"alpha": r1},
+            [right_vs_left],
+            strata=subjects,
+            blocks=runs,
+            n_perm=5,
+        )
 
 
 # --- grouped BH-FDR and one-sample cluster permutation tables -------------------
