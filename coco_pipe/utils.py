@@ -566,9 +566,6 @@ def label_permuter(
     return draw, exchange_ids
 
 
-_label_permuter = label_permuter
-
-
 def permute_labels_within_strata(
     y: Sequence[Any],
     strata: Sequence[Any],
