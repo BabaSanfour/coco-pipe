@@ -6,8 +6,8 @@ from scipy.stats import t
 
 from coco_pipe.dim_reduction.evaluation.result import TrajectoryResult
 from coco_pipe.dim_reduction.evaluation.stats import (
-    grouped_bh_fdr,
     grouped_condition_stats,
+    grouped_p_adjust,
     paired_condition_stats,
     permutation_cluster_1samp_table,
     permutation_familywise_separation_auc,
@@ -493,32 +493,40 @@ _CL_TAIL = [
 ]
 
 
-def test_grouped_bh_fdr():
+def test_grouped_p_adjust():
     df = pd.DataFrame(
         {"group": ["A", "A", "A", "B", "B"], "p": [0.01, np.nan, 0.04, 0.03, 0.20]},
         index=["r0", "r1", "r2", "r3", "r4"],
     )
-    grouped = grouped_bh_fdr(df, ("group",), alpha=0.05, reject_col="sig")
-    assert "q_fdr" not in df.columns and list(grouped.index) == list(df.index)
+    grouped = grouped_p_adjust(df, ("group",), q_col="q", reject_col="sig")
+    assert "q" not in df.columns and list(grouped.index) == list(df.index)
     np.testing.assert_allclose(
-        grouped["q_fdr"], [0.02, np.nan, 0.04, 0.06, 0.20], equal_nan=True
+        grouped["q"], [0.02, np.nan, 0.04, 0.06, 0.20], equal_nan=True
     )
     assert grouped["sig"].tolist() == [True, False, True, False, False]
 
-    ungrouped = grouped_bh_fdr(df, (), alpha=0.05, reject_col="sig")
+    ungrouped = grouped_p_adjust(df, (), reject_col="sig")
     np.testing.assert_allclose(
-        ungrouped["q_fdr"], [0.04, np.nan, 0.16 / 3, 0.16 / 3, 0.20], equal_nan=True
+        ungrouped["p_adjusted"],
+        [0.04, np.nan, 0.16 / 3, 0.16 / 3, 0.20],
+        equal_nan=True,
     )
     assert ungrouped["sig"].tolist() == [True, False, False, False, False]
-    assert grouped_bh_fdr(df.iloc[0:0], ("group",), reject_col="sig").empty
+    # Holm over the four finite p-values: 4 x 0.01, max(3 x 0.03, 2 x 0.04), 1 x 0.20.
+    holm = grouped_p_adjust(df, (), method="holm", reject_col="sig")
+    np.testing.assert_allclose(
+        holm["p_adjusted"], [0.04, np.nan, 0.09, 0.09, 0.20], equal_nan=True
+    )
+    assert holm["sig"].tolist() == [True, False, False, False, False]
+    assert grouped_p_adjust(df.iloc[0:0], ("group",), reject_col="sig").empty
 
     with pytest.raises(KeyError):
-        grouped_bh_fdr(df, p_col="missing")
+        grouped_p_adjust(df, p_col="missing")
     with pytest.raises(KeyError):
-        grouped_bh_fdr(df, ("missing",))
-    for bad_alpha in (0.0, 1.0):
+        grouped_p_adjust(df, ("missing",))
+    for bad in ({"alpha": 0.0}, {"alpha": 1.0}, {"method": "bonferroni"}):
         with pytest.raises(ValueError):
-            grouped_bh_fdr(df, alpha=bad_alpha)
+            grouped_p_adjust(df, **bad)
 
 
 def test_permutation_cluster_1samp_table_temporal():

@@ -7,8 +7,8 @@ paired_condition_stats
     Paired t-test across all condition pairs, with FDR correction.
 grouped_condition_stats
     Paired t-test across grouped condition sets, with FDR correction.
-grouped_bh_fdr
-    Benjamini-Hochberg FDR correction applied within table groups.
+grouped_p_adjust
+    Benjamini-Hochberg or Holm correction applied within table groups.
 permutation_cluster_1samp_table
     One-sample cluster permutation test returning a tidy cluster table.
 permutation_null_separation_auc
@@ -36,13 +36,13 @@ import numpy as np
 import pandas as pd
 from scipy.stats import false_discovery_control, t, ttest_rel
 
-from coco_pipe.utils import benjamini_hochberg, permute_labels_within_strata
+from coco_pipe.utils import benjamini_hochberg, holm, permute_labels_within_strata
 
 from .geometry import trajectory_separation
 
 __all__ = [
-    "grouped_bh_fdr",
     "grouped_condition_stats",
+    "grouped_p_adjust",
     "paired_condition_stats",
     "permutation_cluster_1samp_table",
     "permutation_familywise_separation_auc",
@@ -228,28 +228,33 @@ def grouped_condition_stats(
     return out
 
 
-def grouped_bh_fdr(
+def grouped_p_adjust(
     table: pd.DataFrame,
     group_cols: Sequence[str] = (),
     *,
+    method: str = "bh",
     p_col: str = "p",
-    q_col: str = "q_fdr",
+    q_col: str = "p_adjusted",
     alpha: float = 0.05,
     reject_col: str | None = None,
 ) -> pd.DataFrame:
-    """Apply Benjamini-Hochberg FDR correction independently within groups.
+    """Adjust p-values for multiple tests independently within groups.
 
     Parameters
     ----------
     table : pd.DataFrame
         Input statistical table containing ``p_col`` and all ``group_cols``.
     group_cols : Sequence[str], default=()
-        Columns defining independent FDR families. When empty, all rows are
+        Columns defining independent families. When empty, all rows are
         adjusted as one family.
+    method : {"bh", "holm"}, default="bh"
+        ``"bh"``: Benjamini-Hochberg false discovery rate
+        (:func:`coco_pipe.utils.benjamini_hochberg`); ``"holm"``: Holm's
+        step-down familywise error rate (:func:`coco_pipe.utils.holm`).
     p_col : str, default="p"
         Column holding raw p-values.
-    q_col : str, default="q_fdr"
-        Output column name for Benjamini-Hochberg adjusted p-values.
+    q_col : str, default="p_adjusted"
+        Output column name for the adjusted p-values.
     alpha : float, default=0.05
         Significance level in ``(0, 1)`` used when ``reject_col`` is given.
     reject_col : str or None, default=None
@@ -260,15 +265,20 @@ def grouped_bh_fdr(
     -------
     pd.DataFrame
         Copy of ``table`` preserving its index, with ``q_col`` (and
-        ``reject_col`` if requested) added.
+        ``reject_col`` if requested) added. Non-finite p-values stay ``NaN``
+        and are not counted in their family.
 
     Raises
     ------
     KeyError
         If ``p_col`` or any column in ``group_cols`` is missing from ``table``.
     ValueError
-        If ``alpha`` is not strictly between ``0`` and ``1``.
+        If ``method`` is unknown or ``alpha`` is not strictly between ``0`` and
+        ``1``.
     """
+    adjust = {"bh": benjamini_hochberg, "holm": holm}.get(method)
+    if adjust is None:
+        raise ValueError(f"`method` must be 'bh' or 'holm'; got {method!r}.")
     if p_col not in table.columns:
         raise KeyError(f"Missing p-value column: {p_col!r}")
     group_list = list(group_cols)
@@ -299,7 +309,7 @@ def grouped_bh_fdr(
         ]
     )
     for pos in groups:
-        q_vals[pos], rej_vals[pos] = benjamini_hochberg(p_all[pos], alpha=alpha)
+        q_vals[pos], rej_vals[pos] = adjust(p_all[pos], alpha=alpha)
 
     out[q_col] = q_vals
     if reject_col is not None:

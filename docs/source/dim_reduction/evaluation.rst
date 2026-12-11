@@ -563,18 +563,19 @@ of shape ``(..., n_features)``, a loading matrix ``components`` of shape
 
 ---
 
-11. Statistical Tables (``grouped_bh_fdr``, ``permutation_cluster_1samp_table``)
---------------------------------------------------------------------------------
+11. Statistical Tables (``grouped_p_adjust``, ``permutation_cluster_1samp_table``)
+----------------------------------------------------------------------------------
 
-:func:`~coco_pipe.dim_reduction.evaluation.stats.grouped_bh_fdr` and
+:func:`~coco_pipe.dim_reduction.evaluation.stats.grouped_p_adjust` and
 :func:`~coco_pipe.dim_reduction.evaluation.stats.permutation_cluster_1samp_table`
 (both re-exported from :mod:`coco_pipe.dim_reduction` and
 :mod:`coco_pipe.dim_reduction.evaluation`) build tidy :class:`pandas.DataFrame`
 statistical summaries directly from tables and arrays.
 
-- :func:`~coco_pipe.dim_reduction.evaluation.stats.grouped_bh_fdr` applies
-  Benjamini-Hochberg false discovery rate control
-  (:func:`scipy.stats.false_discovery_control`) independently within groups
+- :func:`~coco_pipe.dim_reduction.evaluation.stats.grouped_p_adjust` applies
+  Benjamini-Hochberg false discovery rate control (``method="bh"``,
+  :func:`scipy.stats.false_discovery_control`) or Holm's step-down familywise
+  error rate control (``method="holm"``) independently within groups
   defined by ``group_cols`` (or across all rows when ``group_cols`` is empty).
   It preserves the input index, leaves non-finite p-values as ``NaN``, and
   optionally writes a boolean rejection column ``reject_col`` at ``alpha``.
@@ -595,14 +596,15 @@ statistical summaries directly from tables and arrays.
 .. code-block:: python
 
    from coco_pipe.dim_reduction import (
-       grouped_bh_fdr,
+       grouped_p_adjust,
        permutation_cluster_1samp_table,
    )
 
    # Benjamini-Hochberg FDR within independent families
-   corrected = grouped_bh_fdr(
+   corrected = grouped_p_adjust(
        stats_df,
        group_cols=("band", "metric"),
+       method="bh",
        p_col="p",
        q_col="q_fdr",
        alpha=0.05,

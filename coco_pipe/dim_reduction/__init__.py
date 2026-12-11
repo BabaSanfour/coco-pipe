@@ -57,8 +57,8 @@ from .evaluation.metrics import (
     trustworthiness,
 )
 from .evaluation.stats import (
-    grouped_bh_fdr,
     grouped_condition_stats,
+    grouped_p_adjust,
     paired_condition_stats,
     permutation_cluster_1samp_table,
     window_mask,
@@ -156,8 +156,8 @@ __all__ = [
     "compute_velocity_fields",
     "continuity",
     "flip_pc_scores_for_consistency",
-    "grouped_bh_fdr",
     "grouped_condition_stats",
+    "grouped_p_adjust",
     "interpret_features",
     "lcmc",
     "leave_one_out_stability",

@@ -67,6 +67,7 @@ __all__ = [
     "get_git_revision_hash",
     "get_package_version",
     "get_package_version_with_commit",
+    "holm",
     "import_optional_dependency",
     "permute_labels_within_strata",
     "resolve_n_jobs",
@@ -87,6 +88,35 @@ def benjamini_hochberg(
     valid = np.isfinite(values)
     if valid.any():
         adjusted[valid] = false_discovery_control(values[valid], method="bh")
+    return adjusted, adjusted <= alpha
+
+
+def holm(
+    p_values: Sequence[float],
+    *,
+    alpha: float = 0.05,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Holm-adjusted p-values and rejections; NaN stays NaN.
+
+    Holm's step-down procedure [1]_ controls the familywise error rate: the
+    i-th smallest of m finite p-values is multiplied by m - i + 1, the running
+    maximum is taken, and values above 1 are set to 1.
+
+    References
+    ----------
+    .. [1] Holm, S. (1979). A simple sequentially rejective multiple test
+       procedure. Scandinavian Journal of Statistics, 6(2), 65-70.
+    """
+    values = np.asarray(p_values, dtype=float)
+    adjusted = np.full(values.shape, np.nan)
+    valid = np.isfinite(values)
+    finite = values[valid]
+    order = np.argsort(finite)
+    multipliers = finite.size - np.arange(finite.size)
+    stepped = np.maximum.accumulate(multipliers * finite[order])
+    finite_adjusted = np.empty(finite.size)
+    finite_adjusted[order] = np.minimum(stepped, 1.0)
+    adjusted[valid] = finite_adjusted
     return adjusted, adjusted <= alpha
 
 
