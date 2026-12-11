@@ -11,6 +11,8 @@ grouped_p_adjust
     Benjamini-Hochberg or Holm correction applied within table groups.
 cluster_p_adjust
     Correction across tested units of each unit's smallest cluster p-value.
+nested_cv_ols_r2
+    Pooled out-of-fold OLS R² with inner-CV candidate selection per target.
 permutation_cluster_1samp_table
     One-sample cluster permutation test returning a tidy cluster table.
 permutation_null_separation_auc
@@ -37,6 +39,7 @@ import mne.stats
 import numpy as np
 import pandas as pd
 from scipy.stats import false_discovery_control, t, ttest_rel
+from sklearn.model_selection import KFold, StratifiedKFold
 
 from coco_pipe.utils import benjamini_hochberg, holm, permute_labels_within_strata
 
@@ -46,6 +49,7 @@ __all__ = [
     "cluster_p_adjust",
     "grouped_condition_stats",
     "grouped_p_adjust",
+    "nested_cv_ols_r2",
     "paired_condition_stats",
     "permutation_cluster_1samp_table",
     "permutation_familywise_separation_auc",
@@ -1102,3 +1106,185 @@ def _contrast_name(group_a: Any, group_b: Any) -> str:
         return "+".join(str(label) for label in np.atleast_1d(np.asarray(group)))
 
     return f"{_join(group_a)}_vs_{_join(group_b)}"
+
+
+def _ols_fold_ss(
+    xd: np.ndarray,
+    y: np.ndarray,
+    mask: np.ndarray,
+    train: np.ndarray,
+    test: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Fit per-timepoint OLS on ``train`` and return test ``(ss_res, ss_tot)``."""
+    mt = mask[train][..., None]
+    xt = xd[train] * mt
+    beta = np.linalg.pinv(np.einsum("ntp,ntr->tpr", xt, xt)) @ np.einsum(
+        "ntp,ntq->tpq", xt, y[train]
+    )
+    y_bar = (y[train] * mt).sum(axis=0) / np.maximum(mt.sum(axis=0), 1)
+    m_te = mask[test][..., None]
+    resid = (y[test] - np.einsum("ntp,tpq->ntq", xd[test], beta)) * m_te
+    dev = (y[test] - y_bar) * m_te
+    return (resid**2).sum(axis=0), (dev**2).sum(axis=0)
+
+
+def _pooled_r2(ss_res: np.ndarray, ss_tot: np.ndarray) -> np.ndarray:
+    """Compute ``1 - ss_res / ss_tot``, returning ``NaN`` where ``ss_tot <= 0``."""
+    ratio = np.divide(
+        ss_res,
+        ss_tot,
+        out=np.full_like(ss_res, np.nan, dtype=float),
+        where=ss_tot > 0,
+    )
+    return 1.0 - ratio
+
+
+def _check_splits(name: str, value: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int | np.integer) or value < 2:
+        raise ValueError(f"`{name}` must be an integer >= 2; got {value!r}.")
+    return int(value)
+
+
+def nested_cv_ols_r2(
+    X: np.ndarray,
+    y: np.ndarray,
+    *,
+    strata: Sequence[Any] | None = None,
+    n_outer_splits: int = 5,
+    n_inner_splits: int = 4,
+    selection_mask: np.ndarray | None = None,
+    random_state: int | None = 0,
+) -> dict[str, np.ndarray]:
+    """Pooled out-of-fold OLS R² with inner-CV candidate selection per target.
+
+    Fits per-timepoint OLS with an intercept via Moore-Penrose pseudoinverse,
+    masking non-finite ``(sample, time)`` pairs out of both fitting and scoring.
+    Each fold measures total sum of squares against the training-fold mean so an
+    intercept-only model scores ``0.0`` and no test-mean leakage occurs.
+
+    Parameters
+    ----------
+    X : np.ndarray
+        Candidate predictors of shape
+        ``(n_candidates, n_samples, n_times, n_features)``.
+    y : np.ndarray
+        Targets of shape ``(n_samples, n_times, n_targets)``.
+    strata : Sequence, optional
+        1D stratification labels of shape ``(n_samples,)``. When given, both
+        outer and inner splits use :class:`sklearn.model_selection.StratifiedKFold`;
+        otherwise :class:`sklearn.model_selection.KFold` is used.
+    n_outer_splits : int, default=5
+        Number of outer cross-validation folds (``>= 2``).
+    n_inner_splits : int, default=4
+        Number of inner cross-validation folds (``>= 2`` when
+        ``n_candidates > 1``). Skipped when ``n_candidates == 1``.
+    selection_mask : np.ndarray of bool, optional
+        1D mask of shape ``(n_times,)`` marking time points averaged to rank
+        candidates in inner CV. Defaults to all time points.
+    random_state : int or None, default=0
+        Random seed for shuffled outer and inner splits.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        ``nested`` of shape ``(n_times, n_targets)`` (pooled out-of-fold R²
+        using each outer fold's selected candidate), ``fixed`` of shape
+        ``(n_candidates, n_times, n_targets)`` (pooled out-of-fold R² per fixed
+        candidate), and ``selected_idx`` of shape ``(n_outer_splits, n_targets)``
+        (winning candidate index per outer fold and target).
+    """
+    x_arr = np.asarray(X, dtype=float)
+    y_arr = np.asarray(y, dtype=float)
+    if x_arr.ndim != 4:
+        raise ValueError(
+            "`X` must be 4D (n_candidates, n_samples, n_times, n_features); "
+            f"got {x_arr.shape}."
+        )
+    if y_arr.ndim != 3:
+        raise ValueError(
+            f"`y` must be 3D (n_samples, n_times, n_targets); got {y_arr.shape}."
+        )
+    n_cand, n_samples, n_times, _ = x_arr.shape
+    if y_arr.shape[:2] != (n_samples, n_times):
+        raise ValueError(
+            f"`y` leading dims {y_arr.shape[:2]} must match `X` "
+            f"({n_samples}, {n_times})."
+        )
+    if min(x_arr.shape) == 0 or y_arr.shape[2] == 0:
+        raise ValueError("`X` and `y` must be non-empty.")
+
+    outer_k = _check_splits("n_outer_splits", n_outer_splits)
+    inner_k = _check_splits("n_inner_splits", n_inner_splits) if n_cand > 1 else 0
+
+    strata_arr: np.ndarray | None = None
+    if strata is not None:
+        strata_arr = np.asarray(strata)
+        if strata_arr.shape != (n_samples,):
+            raise ValueError(
+                f"`strata` must have shape ({n_samples},); got {strata_arr.shape}."
+            )
+
+    if selection_mask is None:
+        sel_mask = np.ones(n_times, dtype=bool)
+    else:
+        sel_mask = np.asarray(selection_mask, dtype=bool)
+        if sel_mask.shape != (n_times,):
+            raise ValueError(
+                f"`selection_mask` must have shape ({n_times},); got {sel_mask.shape}."
+            )
+        if not sel_mask.any():
+            raise ValueError("`selection_mask` must select at least one time point.")
+
+    masks = np.isfinite(x_arr).all(axis=3) & np.isfinite(y_arr).all(axis=2)[None]
+    x0 = np.where(np.isfinite(x_arr), x_arr, 0.0)
+    y0 = np.where(np.isfinite(y_arr), y_arr, 0.0)
+    xd = np.concatenate([np.ones((n_cand, n_samples, n_times, 1)), x0], axis=3)
+
+    def _split(idx: np.ndarray, n_splits: int):
+        if strata_arr is None:
+            cv = KFold(n_splits=n_splits, shuffle=True, random_state=random_state)
+            return cv.split(idx)
+        cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
+        return cv.split(idx, strata_arr[idx])
+
+    all_idx = np.arange(n_samples)
+    n_targets = y_arr.shape[2]
+    ss = np.zeros((2, n_cand + 1, n_times, n_targets), dtype=float)
+    selected_idx: list[np.ndarray] = []
+
+    for train, test in _split(all_idx, outer_k):
+        if n_cand == 1:
+            best = np.zeros(n_targets, dtype=np.intp)
+        else:
+            inner_ss = np.zeros((2, n_cand, n_times, n_targets), dtype=float)
+            for i_tr, i_te in _split(train, inner_k):
+                for c in range(n_cand):
+                    res_ss, tot_ss = _ols_fold_ss(
+                        xd[c], y0, masks[c], train[i_tr], train[i_te]
+                    )
+                    inner_ss[0, c] += res_ss
+                    inner_ss[1, c] += tot_ss
+            inner_r2 = _pooled_r2(inner_ss[0], inner_ss[1])
+            sel = np.where(sel_mask[None, :, None], inner_r2, np.nan)
+            finite = np.isfinite(sel)
+            count = finite.sum(axis=1)
+            score = np.divide(
+                np.where(finite, sel, 0.0).sum(axis=1),
+                count,
+                out=np.full(count.shape, -np.inf, dtype=float),
+                where=count > 0,
+            )
+            best = np.argmax(score, axis=0)
+        selected_idx.append(best)
+        fold = np.stack(
+            [_ols_fold_ss(xd[c], y0, masks[c], train, test) for c in range(n_cand)]
+        )
+        ss[:, :n_cand] += fold.transpose(1, 0, 2, 3)
+        ss[:, n_cand] += np.take_along_axis(fold, best[None, None, None, :], axis=0)[0]
+
+    r2 = _pooled_r2(ss[0], ss[1])
+    return {
+        "nested": r2[n_cand],
+        "fixed": r2[:n_cand],
+        "selected_idx": np.asarray(selected_idx),
+    }
