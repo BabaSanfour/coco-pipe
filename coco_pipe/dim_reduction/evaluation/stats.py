@@ -7,6 +7,14 @@ paired_condition_stats
     Paired t-test across all condition pairs, with FDR correction.
 grouped_condition_stats
     Paired t-test across grouped condition sets, with FDR correction.
+grouped_p_adjust
+    Benjamini-Hochberg or Holm correction applied within table groups.
+cluster_p_adjust
+    Correction across tested units of each unit's smallest cluster p-value.
+nested_cv_ols_r2
+    Pooled out-of-fold OLS R² with inner-CV candidate selection per target.
+permutation_cluster_1samp_table
+    One-sample cluster permutation test returning a tidy cluster table.
 permutation_null_separation_auc
     Label-permutation test of the separation AUC of one contrast.
 permutation_familywise_separation_auc
@@ -22,21 +30,28 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .result import TrajectoryResult
 
+import warnings
 from collections.abc import Hashable, Mapping, Sequence
 from itertools import combinations
 from typing import Any
 
+import mne.stats
 import numpy as np
 import pandas as pd
-from scipy.stats import false_discovery_control, ttest_rel
+from scipy.stats import false_discovery_control, t, ttest_rel
+from sklearn.model_selection import KFold, StratifiedKFold
 
-from coco_pipe.utils import permute_labels_within_strata
+from coco_pipe.utils import benjamini_hochberg, holm, permute_labels_within_strata
 
 from .geometry import trajectory_separation
 
 __all__ = [
+    "cluster_p_adjust",
     "grouped_condition_stats",
+    "grouped_p_adjust",
+    "nested_cv_ols_r2",
     "paired_condition_stats",
+    "permutation_cluster_1samp_table",
     "permutation_familywise_separation_auc",
     "permutation_null_separation_auc",
     "window_mask",
@@ -218,6 +233,426 @@ def grouped_condition_stats(
     out = pd.DataFrame(rows)
     out["p_fdr"] = false_discovery_control(out["p_uncorrected"].fillna(1.0))
     return out
+
+
+def grouped_p_adjust(
+    table: pd.DataFrame,
+    group_cols: Sequence[str] = (),
+    *,
+    method: str = "bh",
+    p_col: str = "p",
+    q_col: str = "p_adjusted",
+    alpha: float = 0.05,
+    reject_col: str | None = None,
+) -> pd.DataFrame:
+    """Adjust p-values for multiple tests independently within groups.
+
+    Parameters
+    ----------
+    table : pd.DataFrame
+        Input statistical table containing ``p_col`` and all ``group_cols``.
+    group_cols : Sequence[str], default=()
+        Columns defining independent families. When empty, all rows are
+        adjusted as one family.
+    method : {"bh", "holm"}, default="bh"
+        ``"bh"``: Benjamini-Hochberg false discovery rate
+        (:func:`coco_pipe.utils.benjamini_hochberg`); ``"holm"``: Holm's
+        step-down familywise error rate (:func:`coco_pipe.utils.holm`).
+    p_col : str, default="p"
+        Column holding raw p-values.
+    q_col : str, default="p_adjusted"
+        Output column name for the adjusted p-values.
+    alpha : float, default=0.05
+        Significance level in ``(0, 1)`` used when ``reject_col`` is given.
+    reject_col : str or None, default=None
+        Optional boolean output column marking ``q_col <= alpha`` on finite
+        entries (``False`` where ``p_col`` is non-finite).
+
+    Returns
+    -------
+    pd.DataFrame
+        Copy of ``table`` preserving its index, with ``q_col`` (and
+        ``reject_col`` if requested) added. Non-finite p-values stay ``NaN``
+        and are not counted in their family.
+
+    Raises
+    ------
+    KeyError
+        If ``p_col`` or any column in ``group_cols`` is missing from ``table``.
+    ValueError
+        If ``method`` is unknown or ``alpha`` is not strictly between ``0`` and
+        ``1``.
+    """
+    adjust = {"bh": benjamini_hochberg, "holm": holm}.get(method)
+    if adjust is None:
+        raise ValueError(f"`method` must be 'bh' or 'holm'; got {method!r}.")
+    if p_col not in table.columns:
+        raise KeyError(f"Missing p-value column: {p_col!r}")
+    group_list = list(group_cols)
+    missing = [col for col in group_list if col not in table.columns]
+    if missing:
+        raise KeyError(f"Missing grouping column(s): {missing!r}")
+    if not (0.0 < alpha < 1.0):
+        raise ValueError(f"`alpha` must lie in (0, 1); got {alpha!r}.")
+
+    out = table.copy()
+    if out.empty:
+        out[q_col] = np.nan
+        if reject_col is not None:
+            out[reject_col] = False
+        return out
+
+    p_all = out[p_col].to_numpy(dtype=float, na_value=np.nan)
+    q_vals = np.full(len(out), np.nan, dtype=float)
+    rej_vals = np.zeros(len(out), dtype=bool)
+    groups = (
+        [np.arange(len(out))]
+        if not group_list
+        else [
+            grp.index.to_numpy()
+            for _, grp in table.reset_index(drop=True).groupby(
+                group_list, sort=False, dropna=False, observed=True
+            )
+        ]
+    )
+    for pos in groups:
+        q_vals[pos], rej_vals[pos] = adjust(p_all[pos], alpha=alpha)
+
+    out[q_col] = q_vals
+    if reject_col is not None:
+        out[reject_col] = rej_vals
+    return out
+
+
+def _cluster_placeholder_row(
+    *,
+    n_subjects: int,
+    cluster_forming_p: float,
+    cluster_forming_t: float,
+    has_space: bool,
+    has_time: bool,
+) -> dict[str, Any]:
+    """Build a single ``cluster_idx=0`` placeholder row for cluster tables."""
+    row: dict[str, Any] = {
+        "n_subjects": n_subjects,
+        "cluster_forming_p": float(cluster_forming_p),
+        "cluster_forming_t": float(cluster_forming_t),
+        "cluster_idx": 0,
+    }
+    if has_space:
+        row["n_regions"] = 0
+        row["peak_region"] = ""
+        row["regions"] = ""
+    if has_time:
+        row["t_start_s"] = float("nan")
+        row["t_end_s"] = float("nan")
+        row["peak_t_s"] = float("nan")
+    row.update(
+        {
+            "mean_diff": float("nan"),
+            "ci95_low": float("nan"),
+            "ci95_high": float("nan"),
+            "cohens_dz": float("nan"),
+            "cluster_mass": float("nan"),
+            "p_cluster": float("nan"),
+        }
+    )
+    return row
+
+
+def cluster_p_adjust(
+    table: pd.DataFrame,
+    unit_cols: Sequence[str],
+    group_cols: Sequence[str] = (),
+    *,
+    method: str = "bh",
+    q_col: str = "q_fdr",
+    alpha: float = 0.05,
+) -> pd.DataFrame:
+    """Adjust one cluster p-value per tested unit across units, within groups.
+
+    Parameters
+    ----------
+    table : pd.DataFrame
+        Rows of :func:`permutation_cluster_1samp_table` for several tests, each
+        test identified by ``group_cols`` and ``unit_cols``.
+    unit_cols : Sequence[str]
+        Columns naming the tested unit (for example a component or a region).
+    group_cols : Sequence[str], default=()
+        Columns defining independent families of units.
+    method : {"bh", "holm"}, default="bh"
+        Adjustment passed to :func:`grouped_p_adjust`.
+    q_col : str, default="q_fdr"
+        Output column holding each unit's adjusted p-value on every row.
+    alpha : float, default=0.05
+        Passed to :func:`grouped_p_adjust`.
+
+    Returns
+    -------
+    pd.DataFrame
+        ``table`` with ``q_col``. A unit's p-value is its smallest
+        ``p_cluster``; a unit whose test ran without a cluster
+        (``cluster_idx == 0`` with a finite ``cluster_forming_t``) counts as 1;
+        a unit with too few subjects stays ``NaN`` and is not counted.
+    """
+    keys = [*group_cols, *unit_cols]
+    no_cluster = table["cluster_idx"].eq(0) & table["cluster_forming_t"].notna()
+    per_unit = table[keys].assign(p=table["p_cluster"].mask(no_cluster, 1.0))
+    per_unit = per_unit.groupby(keys, as_index=False, dropna=False)["p"].min()
+    per_unit = grouped_p_adjust(
+        per_unit, group_cols, method=method, q_col=q_col, alpha=alpha
+    )
+    return table.merge(per_unit[[*keys, q_col]], on=keys, validate="many_to_one")
+
+
+def permutation_cluster_1samp_table(
+    data: np.ndarray,
+    times: np.ndarray | None = None,
+    *,
+    adjacency: Any = None,
+    space_labels: Sequence[str] | None = None,
+    cluster_forming_p: float = 0.05,
+    n_permutations: int = 10_000,
+    tail: int = 0,
+    random_state: int | np.random.Generator | None = 0,
+    n_jobs: int = 1,
+) -> pd.DataFrame:
+    """Run a one-sample cluster permutation test and return a tidy table.
+
+    Supports three modes inferred from ``data.ndim`` and ``times``:
+
+    - 1D temporal: ``data`` of shape ``(n_subjects, n_times)`` with ``times``.
+    - 2D spatial: ``data`` of shape ``(n_subjects, n_space)`` with
+      ``times=None`` and ``adjacency``.
+    - 3D spatiotemporal: ``data`` of shape ``(n_subjects, n_times, n_space)``
+      with ``times`` and ``adjacency``.
+
+    Parameters
+    ----------
+    data : np.ndarray
+        Subject-level difference array. Subjects containing any non-finite
+        value are dropped before testing.
+    times : np.ndarray or None, default=None
+        1D time coordinates in seconds matching axis 1 of ``data``. Required
+        for 1D temporal and 3D spatiotemporal modes; ``None`` for 2D spatial.
+    adjacency : Any, default=None
+        Spatial adjacency matrix or sparse array passed to MNE. Required for
+        2D spatial and 3D spatiotemporal modes. Use ``None`` for 1D temporal
+        mode. A boolean cannot substitute for a spatial adjacency matrix.
+    space_labels : Sequence[str] or None, default=None
+        Optional labels for the spatial axis in 2D spatial or 3D
+        spatiotemporal mode. Defaults to stringified integer indices.
+    cluster_forming_p : float, default=0.05
+        Cluster-forming p-value in ``(0, 1)`` converted to a Student's t
+        threshold with ``n_subjects - 1`` degrees of freedom.
+    n_permutations : int, default=10_000
+        Number of sign-flip permutations (must be ``>= 1``).
+    tail : int, default=0
+        Test tail: ``0`` (two-sided), ``1`` (positive), or ``-1`` (negative).
+    random_state : int, np.random.Generator, or None, default=0
+        Seed or random generator passed to MNE via ``rng``.
+    n_jobs : int, default=1
+        Number of parallel jobs passed to MNE.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per detected cluster (``cluster_idx`` starting at ``1``), or
+        a single placeholder row with ``cluster_idx=0`` when fewer than two
+        finite subjects remain or no cluster exceeds the threshold. Spatial
+        and spatiotemporal modes add ``n_regions``, ``peak_region`` and
+        ``regions`` (the cluster's spatial labels joined by ``";"``).
+
+    Raises
+    ------
+    ValueError
+        If ``data``, ``times``, ``adjacency``, ``space_labels``,
+        ``cluster_forming_p``, ``n_permutations``, or ``tail`` is invalid.
+    """
+    arr = np.asarray(data, dtype=float)
+    if arr.ndim not in (2, 3):
+        raise ValueError(f"`data` must be 2D or 3D; got shape {arr.shape}.")
+    if any(dim == 0 for dim in arr.shape[1:]):
+        raise ValueError(
+            f"`data` feature dimensions must be non-empty; got shape {arr.shape}."
+        )
+    if isinstance(tail, bool) or tail not in (-1, 0, 1):
+        raise ValueError(f"`tail` must be -1, 0, or 1; got {tail!r}.")
+    if not (0.0 < cluster_forming_p < 1.0):
+        raise ValueError(
+            f"`cluster_forming_p` must lie in (0, 1); got {cluster_forming_p!r}."
+        )
+    if tail != 0 and cluster_forming_p >= 0.5:
+        raise ValueError(
+            "`cluster_forming_p` must be < 0.5 for one-sided tests; "
+            f"got {cluster_forming_p!r}."
+        )
+    if (
+        isinstance(n_permutations, bool)
+        or not isinstance(n_permutations, int | np.integer)
+        or n_permutations < 1
+    ):
+        raise ValueError(
+            f"`n_permutations` must be an integer >= 1; got {n_permutations!r}."
+        )
+    if arr.ndim == 3 and times is None:
+        raise ValueError("3D spatiotemporal mode requires `times`.")
+    has_time = times is not None
+    has_space = arr.ndim == 3 or times is None
+    if has_space and (adjacency is None or isinstance(adjacency, (bool, np.bool_))):
+        raise ValueError(
+            "Spatial and spatiotemporal modes require an `adjacency` matrix."
+        )
+    if not has_space and adjacency is not None:
+        raise ValueError("Temporal mode requires `adjacency=None`.")
+
+    t_arr: np.ndarray | None = None
+    if times is not None:
+        t_arr = np.asarray(times, dtype=float)
+        if t_arr.ndim != 1 or t_arr.shape[0] != arr.shape[1]:
+            raise ValueError(
+                f"`times` must be 1D with length {arr.shape[1]}; got {t_arr.shape}."
+            )
+
+    labels: list[str] | None = None
+    if has_space:
+        n_space = arr.shape[2] if arr.ndim == 3 else arr.shape[1]
+        if space_labels is None:
+            labels = [str(i) for i in range(n_space)]
+        else:
+            labels = [str(label) for label in space_labels]
+            if len(labels) != n_space:
+                raise ValueError(
+                    f"`space_labels` length ({len(labels)}) must match "
+                    f"spatial axis ({n_space})."
+                )
+
+    finite = np.all(np.isfinite(arr), axis=tuple(range(1, arr.ndim)))
+    arr = arr[finite]
+    n_sub = int(arr.shape[0])
+    if n_sub < 2:
+        return pd.DataFrame(
+            [
+                _cluster_placeholder_row(
+                    n_subjects=n_sub,
+                    cluster_forming_p=cluster_forming_p,
+                    cluster_forming_t=float("nan"),
+                    has_space=has_space,
+                    has_time=has_time,
+                )
+            ]
+        )
+
+    alpha_tail = cluster_forming_p / 2.0 if tail == 0 else cluster_forming_p
+    t_mag = float(t.ppf(1.0 - alpha_tail, n_sub - 1))
+    threshold = -t_mag if tail < 0 else t_mag
+    rng = (
+        random_state
+        if isinstance(random_state, np.random.Generator)
+        else np.random.default_rng(random_state)
+    )
+    cluster_fn = (
+        mne.stats.spatio_temporal_cluster_1samp_test
+        if arr.ndim == 3
+        else mne.stats.permutation_cluster_1samp_test
+    )
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message=r"No clusters found, returning empty H0",
+            category=RuntimeWarning,
+        )
+        t_obs, clusters, cluster_pv, _ = cluster_fn(
+            arr,
+            threshold=threshold,
+            n_permutations=int(n_permutations),
+            tail=tail,
+            adjacency=adjacency,
+            n_jobs=n_jobs,
+            out_type="indices",
+            rng=rng,
+            verbose=False,
+        )
+
+    if len(clusters) == 0:
+        return pd.DataFrame(
+            [
+                _cluster_placeholder_row(
+                    n_subjects=n_sub,
+                    cluster_forming_p=cluster_forming_p,
+                    cluster_forming_t=threshold,
+                    has_space=has_space,
+                    has_time=has_time,
+                )
+            ]
+        )
+
+    t_crit_95 = float(t.ppf(0.975, n_sub - 1))
+    eps = np.finfo(float).eps
+    rows: list[dict[str, Any]] = []
+    for cluster_idx, (cl, p_val) in enumerate(
+        zip(clusters, cluster_pv, strict=True), start=1
+    ):
+        if arr.ndim == 3:
+            t_idx: np.ndarray | None = np.asarray(cl[0], dtype=int)
+            s_idx: np.ndarray | None = np.asarray(cl[1], dtype=int)
+            vals = t_obs[t_idx, s_idx]
+            subj_means = arr[:, t_idx, s_idx].mean(axis=1)
+        elif has_time:
+            t_idx = np.asarray(cl[0], dtype=int)
+            s_idx = None
+            vals = t_obs[t_idx]
+            subj_means = arr[:, t_idx].mean(axis=1)
+        else:
+            t_idx = None
+            s_idx = np.asarray(cl[0], dtype=int)
+            vals = t_obs[s_idx]
+            subj_means = arr[:, s_idx].mean(axis=1)
+
+        mean_diff = float(np.mean(subj_means))
+        dev = float(np.max(np.abs(subj_means - mean_diff)))
+        sd = (
+            0.0
+            if dev == 0.0 or dev < 10.0 * eps * abs(mean_diff)
+            else float(np.std(subj_means, ddof=1))
+        )
+        sem = sd / np.sqrt(n_sub)
+        half = t_crit_95 * sem
+        ci95_low = float(mean_diff - half)
+        ci95_high = float(mean_diff + half)
+        cohens_dz = float(mean_diff / sd) if sd > 0.0 else float("nan")
+        peak_pos = int(np.argmax(np.abs(vals)))
+        cluster_mass = float(np.sum(vals))
+        p_cluster = float(p_val)
+
+        row: dict[str, Any] = {
+            "n_subjects": n_sub,
+            "cluster_forming_p": float(cluster_forming_p),
+            "cluster_forming_t": float(threshold),
+            "cluster_idx": cluster_idx,
+        }
+        if s_idx is not None and labels is not None:
+            members = np.unique(s_idx)
+            row["n_regions"] = int(members.size)
+            row["peak_region"] = labels[int(s_idx[peak_pos])]
+            row["regions"] = ";".join(labels[i] for i in members)
+        if t_idx is not None and t_arr is not None:
+            row["t_start_s"] = float(np.min(t_arr[t_idx]))
+            row["t_end_s"] = float(np.max(t_arr[t_idx]))
+            row["peak_t_s"] = float(t_arr[int(t_idx[peak_pos])])
+        row.update(
+            {
+                "mean_diff": mean_diff,
+                "ci95_low": ci95_low,
+                "ci95_high": ci95_high,
+                "cohens_dz": cohens_dz,
+                "cluster_mass": cluster_mass,
+                "p_cluster": p_cluster,
+            }
+        )
+        rows.append(row)
+
+    return pd.DataFrame(rows)
 
 
 def window_mask(
@@ -671,3 +1106,185 @@ def _contrast_name(group_a: Any, group_b: Any) -> str:
         return "+".join(str(label) for label in np.atleast_1d(np.asarray(group)))
 
     return f"{_join(group_a)}_vs_{_join(group_b)}"
+
+
+def _ols_fold_ss(
+    xd: np.ndarray,
+    y: np.ndarray,
+    mask: np.ndarray,
+    train: np.ndarray,
+    test: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Fit per-timepoint OLS on ``train`` and return test ``(ss_res, ss_tot)``."""
+    mt = mask[train][..., None]
+    xt = xd[train] * mt
+    beta = np.linalg.pinv(np.einsum("ntp,ntr->tpr", xt, xt)) @ np.einsum(
+        "ntp,ntq->tpq", xt, y[train]
+    )
+    y_bar = (y[train] * mt).sum(axis=0) / np.maximum(mt.sum(axis=0), 1)
+    m_te = mask[test][..., None]
+    resid = (y[test] - np.einsum("ntp,tpq->ntq", xd[test], beta)) * m_te
+    dev = (y[test] - y_bar) * m_te
+    return (resid**2).sum(axis=0), (dev**2).sum(axis=0)
+
+
+def _pooled_r2(ss_res: np.ndarray, ss_tot: np.ndarray) -> np.ndarray:
+    """Compute ``1 - ss_res / ss_tot``, returning ``NaN`` where ``ss_tot <= 0``."""
+    ratio = np.divide(
+        ss_res,
+        ss_tot,
+        out=np.full_like(ss_res, np.nan, dtype=float),
+        where=ss_tot > 0,
+    )
+    return 1.0 - ratio
+
+
+def _check_splits(name: str, value: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int | np.integer) or value < 2:
+        raise ValueError(f"`{name}` must be an integer >= 2; got {value!r}.")
+    return int(value)
+
+
+def nested_cv_ols_r2(
+    X: np.ndarray,
+    y: np.ndarray,
+    *,
+    strata: Sequence[Any] | None = None,
+    n_outer_splits: int = 5,
+    n_inner_splits: int = 4,
+    selection_mask: np.ndarray | None = None,
+    random_state: int | None = 0,
+) -> dict[str, np.ndarray]:
+    """Pooled out-of-fold OLS R² with inner-CV candidate selection per target.
+
+    Fits per-timepoint OLS with an intercept via Moore-Penrose pseudoinverse,
+    masking non-finite ``(sample, time)`` pairs out of both fitting and scoring.
+    Each fold measures total sum of squares against the training-fold mean so an
+    intercept-only model scores ``0.0`` and no test-mean leakage occurs.
+
+    Parameters
+    ----------
+    X : np.ndarray
+        Candidate predictors of shape
+        ``(n_candidates, n_samples, n_times, n_features)``.
+    y : np.ndarray
+        Targets of shape ``(n_samples, n_times, n_targets)``.
+    strata : Sequence, optional
+        1D stratification labels of shape ``(n_samples,)``. When given, both
+        outer and inner splits use :class:`sklearn.model_selection.StratifiedKFold`;
+        otherwise :class:`sklearn.model_selection.KFold` is used.
+    n_outer_splits : int, default=5
+        Number of outer cross-validation folds (``>= 2``).
+    n_inner_splits : int, default=4
+        Number of inner cross-validation folds (``>= 2`` when
+        ``n_candidates > 1``). Skipped when ``n_candidates == 1``.
+    selection_mask : np.ndarray of bool, optional
+        1D mask of shape ``(n_times,)`` marking time points averaged to rank
+        candidates in inner CV. Defaults to all time points.
+    random_state : int or None, default=0
+        Random seed for shuffled outer and inner splits.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        ``nested`` of shape ``(n_times, n_targets)`` (pooled out-of-fold R²
+        using each outer fold's selected candidate), ``fixed`` of shape
+        ``(n_candidates, n_times, n_targets)`` (pooled out-of-fold R² per fixed
+        candidate), and ``selected_idx`` of shape ``(n_outer_splits, n_targets)``
+        (winning candidate index per outer fold and target).
+    """
+    x_arr = np.asarray(X, dtype=float)
+    y_arr = np.asarray(y, dtype=float)
+    if x_arr.ndim != 4:
+        raise ValueError(
+            "`X` must be 4D (n_candidates, n_samples, n_times, n_features); "
+            f"got {x_arr.shape}."
+        )
+    if y_arr.ndim != 3:
+        raise ValueError(
+            f"`y` must be 3D (n_samples, n_times, n_targets); got {y_arr.shape}."
+        )
+    n_cand, n_samples, n_times, _ = x_arr.shape
+    if y_arr.shape[:2] != (n_samples, n_times):
+        raise ValueError(
+            f"`y` leading dims {y_arr.shape[:2]} must match `X` "
+            f"({n_samples}, {n_times})."
+        )
+    if min(x_arr.shape) == 0 or y_arr.shape[2] == 0:
+        raise ValueError("`X` and `y` must be non-empty.")
+
+    outer_k = _check_splits("n_outer_splits", n_outer_splits)
+    inner_k = _check_splits("n_inner_splits", n_inner_splits) if n_cand > 1 else 0
+
+    strata_arr: np.ndarray | None = None
+    if strata is not None:
+        strata_arr = np.asarray(strata)
+        if strata_arr.shape != (n_samples,):
+            raise ValueError(
+                f"`strata` must have shape ({n_samples},); got {strata_arr.shape}."
+            )
+
+    if selection_mask is None:
+        sel_mask = np.ones(n_times, dtype=bool)
+    else:
+        sel_mask = np.asarray(selection_mask, dtype=bool)
+        if sel_mask.shape != (n_times,):
+            raise ValueError(
+                f"`selection_mask` must have shape ({n_times},); got {sel_mask.shape}."
+            )
+        if not sel_mask.any():
+            raise ValueError("`selection_mask` must select at least one time point.")
+
+    masks = np.isfinite(x_arr).all(axis=3) & np.isfinite(y_arr).all(axis=2)[None]
+    x0 = np.where(np.isfinite(x_arr), x_arr, 0.0)
+    y0 = np.where(np.isfinite(y_arr), y_arr, 0.0)
+    xd = np.concatenate([np.ones((n_cand, n_samples, n_times, 1)), x0], axis=3)
+
+    def _split(idx: np.ndarray, n_splits: int):
+        if strata_arr is None:
+            cv = KFold(n_splits=n_splits, shuffle=True, random_state=random_state)
+            return cv.split(idx)
+        cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
+        return cv.split(idx, strata_arr[idx])
+
+    all_idx = np.arange(n_samples)
+    n_targets = y_arr.shape[2]
+    ss = np.zeros((2, n_cand + 1, n_times, n_targets), dtype=float)
+    selected_idx: list[np.ndarray] = []
+
+    for train, test in _split(all_idx, outer_k):
+        if n_cand == 1:
+            best = np.zeros(n_targets, dtype=np.intp)
+        else:
+            inner_ss = np.zeros((2, n_cand, n_times, n_targets), dtype=float)
+            for i_tr, i_te in _split(train, inner_k):
+                for c in range(n_cand):
+                    res_ss, tot_ss = _ols_fold_ss(
+                        xd[c], y0, masks[c], train[i_tr], train[i_te]
+                    )
+                    inner_ss[0, c] += res_ss
+                    inner_ss[1, c] += tot_ss
+            inner_r2 = _pooled_r2(inner_ss[0], inner_ss[1])
+            sel = np.where(sel_mask[None, :, None], inner_r2, np.nan)
+            finite = np.isfinite(sel)
+            count = finite.sum(axis=1)
+            score = np.divide(
+                np.where(finite, sel, 0.0).sum(axis=1),
+                count,
+                out=np.full(count.shape, -np.inf, dtype=float),
+                where=count > 0,
+            )
+            best = np.argmax(score, axis=0)
+        selected_idx.append(best)
+        fold = np.stack(
+            [_ols_fold_ss(xd[c], y0, masks[c], train, test) for c in range(n_cand)]
+        )
+        ss[:, :n_cand] += fold.transpose(1, 0, 2, 3)
+        ss[:, n_cand] += np.take_along_axis(fold, best[None, None, None, :], axis=0)[0]
+
+    r2 = _pooled_r2(ss[0], ss[1])
+    return {
+        "nested": r2[n_cand],
+        "fixed": r2[:n_cand],
+        "selected_idx": np.asarray(selected_idx),
+    }
