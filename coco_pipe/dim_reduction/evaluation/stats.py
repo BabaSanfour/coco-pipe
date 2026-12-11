@@ -9,6 +9,8 @@ grouped_condition_stats
     Paired t-test across grouped condition sets, with FDR correction.
 grouped_p_adjust
     Benjamini-Hochberg or Holm correction applied within table groups.
+cluster_p_adjust
+    Correction across tested units of each unit's smallest cluster p-value.
 permutation_cluster_1samp_table
     One-sample cluster permutation test returning a tidy cluster table.
 permutation_null_separation_auc
@@ -41,6 +43,7 @@ from coco_pipe.utils import benjamini_hochberg, holm, permute_labels_within_stra
 from .geometry import trajectory_separation
 
 __all__ = [
+    "cluster_p_adjust",
     "grouped_condition_stats",
     "grouped_p_adjust",
     "paired_condition_stats",
@@ -350,6 +353,51 @@ def _cluster_placeholder_row(
         }
     )
     return row
+
+
+def cluster_p_adjust(
+    table: pd.DataFrame,
+    unit_cols: Sequence[str],
+    group_cols: Sequence[str] = (),
+    *,
+    method: str = "bh",
+    q_col: str = "q_fdr",
+    alpha: float = 0.05,
+) -> pd.DataFrame:
+    """Adjust one cluster p-value per tested unit across units, within groups.
+
+    Parameters
+    ----------
+    table : pd.DataFrame
+        Rows of :func:`permutation_cluster_1samp_table` for several tests, each
+        test identified by ``group_cols`` and ``unit_cols``.
+    unit_cols : Sequence[str]
+        Columns naming the tested unit (for example a component or a region).
+    group_cols : Sequence[str], default=()
+        Columns defining independent families of units.
+    method : {"bh", "holm"}, default="bh"
+        Adjustment passed to :func:`grouped_p_adjust`.
+    q_col : str, default="q_fdr"
+        Output column holding each unit's adjusted p-value on every row.
+    alpha : float, default=0.05
+        Passed to :func:`grouped_p_adjust`.
+
+    Returns
+    -------
+    pd.DataFrame
+        ``table`` with ``q_col``. A unit's p-value is its smallest
+        ``p_cluster``; a unit whose test ran without a cluster
+        (``cluster_idx == 0`` with a finite ``cluster_forming_t``) counts as 1;
+        a unit with too few subjects stays ``NaN`` and is not counted.
+    """
+    keys = [*group_cols, *unit_cols]
+    no_cluster = table["cluster_idx"].eq(0) & table["cluster_forming_t"].notna()
+    per_unit = table[keys].assign(p=table["p_cluster"].mask(no_cluster, 1.0))
+    per_unit = per_unit.groupby(keys, as_index=False, dropna=False)["p"].min()
+    per_unit = grouped_p_adjust(
+        per_unit, group_cols, method=method, q_col=q_col, alpha=alpha
+    )
+    return table.merge(per_unit[[*keys, q_col]], on=keys, validate="many_to_one")
 
 
 def permutation_cluster_1samp_table(

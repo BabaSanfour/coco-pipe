@@ -57,6 +57,7 @@ from .evaluation.metrics import (
     trustworthiness,
 )
 from .evaluation.stats import (
+    cluster_p_adjust,
     grouped_condition_stats,
     grouped_p_adjust,
     paired_condition_stats,
@@ -150,6 +151,7 @@ __all__ = [
     "build_eval_request",
     "build_fit_request",
     "build_record",
+    "cluster_p_adjust",
     "component_stability",
     "compute_coranking_matrix",
     "compute_mrre",

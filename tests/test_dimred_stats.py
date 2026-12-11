@@ -6,6 +6,7 @@ from scipy.stats import t
 
 from coco_pipe.dim_reduction.evaluation.result import TrajectoryResult
 from coco_pipe.dim_reduction.evaluation.stats import (
+    cluster_p_adjust,
     grouped_condition_stats,
     grouped_p_adjust,
     paired_condition_stats,
@@ -527,6 +528,21 @@ def test_grouped_p_adjust():
     for bad in ({"alpha": 0.0}, {"alpha": 1.0}, {"method": "bonferroni"}):
         with pytest.raises(ValueError):
             grouped_p_adjust(df, **bad)
+
+
+def test_cluster_p_adjust():
+    # Unit a: two clusters (smallest p 0.01); b: test ran, no cluster (p 1); c: too few
+    # subjects (NaN, not counted). BH over a and b: 2 x 0.01 and 1.
+    table = pd.DataFrame(
+        {
+            "unit": ["a", "a", "b", "c"],
+            "cluster_idx": [1, 2, 0, 0],
+            "cluster_forming_t": [2.0, 2.0, 2.0, np.nan],
+            "p_cluster": [0.04, 0.01, np.nan, np.nan],
+        }
+    )
+    out = cluster_p_adjust(table, ["unit"])
+    np.testing.assert_allclose(out["q_fdr"], [0.02, 0.02, 1.0, np.nan], equal_nan=True)
 
 
 def test_permutation_cluster_1samp_table_temporal():

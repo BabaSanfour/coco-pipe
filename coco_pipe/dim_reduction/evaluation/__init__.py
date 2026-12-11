@@ -38,6 +38,7 @@ from .metrics import (
 )
 from .result import EmbeddingQualityResult, TrajectoryResult, VelocityResult
 from .stats import (
+    cluster_p_adjust,
     grouped_condition_stats,
     grouped_p_adjust,
     paired_condition_stats,
@@ -53,6 +54,7 @@ __all__ = [
     "MethodSelector",
     "TrajectoryResult",
     "VelocityResult",
+    "cluster_p_adjust",
     "component_stability",
     "compute_coranking_matrix",
     "compute_mrre",

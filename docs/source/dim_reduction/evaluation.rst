@@ -563,8 +563,8 @@ of shape ``(..., n_features)``, a loading matrix ``components`` of shape
 
 ---
 
-11. Statistical Tables (``grouped_p_adjust``, ``permutation_cluster_1samp_table``)
-----------------------------------------------------------------------------------
+11. Statistical Tables (``grouped_p_adjust``, ``permutation_cluster_1samp_table``, ``cluster_p_adjust``)
+------------------------------------------------------------------------------------------------------
 
 :func:`~coco_pipe.dim_reduction.evaluation.stats.grouped_p_adjust` and
 :func:`~coco_pipe.dim_reduction.evaluation.stats.permutation_cluster_1samp_table`
@@ -592,6 +592,11 @@ statistical summaries directly from tables and arrays.
   Cohen's ``d_z``, cluster mass, and cluster p-value, and emits a single
   ``cluster_idx=0`` placeholder row when fewer than two finite subjects remain
   or no cluster exceeds the threshold.
+- :func:`~coco_pipe.dim_reduction.evaluation.stats.cluster_p_adjust` takes the
+  rows of several cluster tests, gives each tested unit (``unit_cols``) one
+  p-value, its smallest cluster p-value (1 when the test ran without a cluster,
+  ``NaN`` when too few subjects remained), and adjusts these across units
+  within ``group_cols`` with :func:`grouped_p_adjust`.
 
 .. code-block:: python
 
