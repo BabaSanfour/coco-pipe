@@ -2039,6 +2039,32 @@ def _validate_covariate_inputs(
     return y_arr, x_arr, adj, labels, v_mask
 
 
+def _permute_covariate_max_mass(
+    x0: np.ndarray,
+    mask_f: np.ndarray,
+    yc: np.ndarray,
+    ss_y: np.ndarray,
+    n_u: np.ndarray,
+    df_u: np.ndarray,
+    t_crit: np.ndarray,
+    adj: sparse.csr_matrix,
+    n_perm: int,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Null distribution of maximum absolute sign-separated spatial cluster mass."""
+    n_sub = x0.size
+    max_null = np.zeros(n_perm, dtype=float)
+    for start in range(0, n_perm, 512):
+        size = min(512, n_perm - start)
+        x_perm = rng.permuted(np.broadcast_to(x0, (size, n_sub)), axis=1)
+        _, t_perm = _covariate_t_stats(x_perm, mask_f, yc, ss_y, n_u, df_u)
+        for r_i in np.flatnonzero((np.abs(t_perm) > t_crit[None, :]).any(axis=1)):
+            cl = _signed_spatial_clusters(t_perm[r_i], t_crit, adj)
+            if cl:
+                max_null[start + r_i] = max(abs(mass) for _, mass in cl)
+    return max_null
+
+
 def permutation_covariate_cluster_table(
     y: np.ndarray,
     x: np.ndarray,
@@ -2061,8 +2087,7 @@ def permutation_covariate_cluster_table(
         y, x, adjacency, space_labels, valid_mask, cluster_forming_p, n_permutations
     )
     x_ok = np.isfinite(x_arr)
-    x_use = x_arr[x_ok]
-    y_use = y_arr[x_ok]
+    x_use, y_use = x_arr[x_ok], y_arr[x_ok]
     n_sub = int(x_use.size)
     y_adj = y_use - float(null_slope) * x_use[:, None]
     finite_y = np.isfinite(y_adj) & v_mask[None, :]
@@ -2082,7 +2107,6 @@ def permutation_covariate_cluster_table(
     )
     yc = np.where(finite_y, y_adj - y_mean[None, :], 0.0)
     ss_y = (yc * yc).sum(axis=0)
-
     x0 = x_use - x_use.mean()
     obs_adj_slope, t_obs = _covariate_t_stats(x0[None, :], mask_f, yc, ss_y, n_u, df_u)
     obs_slopes = obs_adj_slope[0] + float(null_slope)
@@ -2097,16 +2121,9 @@ def permutation_covariate_cluster_table(
         else np.random.default_rng(random_state)
     )
     n_perm = int(n_permutations)
-    max_null = np.zeros(n_perm, dtype=float)
-    for start in range(0, n_perm, 512):
-        size = min(512, n_perm - start)
-        x_perm = rng.permuted(np.broadcast_to(x0, (size, n_sub)), axis=1)
-        _, t_perm = _covariate_t_stats(x_perm, mask_f, yc, ss_y, n_u, df_u)
-        for r_i in np.flatnonzero((np.abs(t_perm) > t_crit[None, :]).any(axis=1)):
-            cl = _signed_spatial_clusters(t_perm[r_i], t_crit, adj)
-            if cl:
-                max_null[start + r_i] = max(abs(mass) for _, mass in cl)
-
+    max_null = _permute_covariate_max_mass(
+        x0, mask_f, yc, ss_y, n_u, df_u, t_crit, adj, n_perm, rng
+    )
     rows = [
         {
             "n_subjects": n_sub,
