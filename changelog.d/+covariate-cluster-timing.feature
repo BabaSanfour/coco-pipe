@@ -1,0 +1,1 @@
+Add `leave_one_out_lag`, `ols_slope_summary`, and `permutation_covariate_cluster_table` to `coco_pipe.dim_reduction.evaluation.stats` (re-exported from `coco_pipe.dim_reduction`) for leave-one-subject-out curve timing, simple OLS reference-slope summaries, and spatial covariate-cluster permutation testing.

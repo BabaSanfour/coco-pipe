@@ -615,6 +615,16 @@ statistical summaries directly from tables and arrays.
   ``per_subject=True`` contrasts, supports threaded parallelism via ``n_jobs``,
   and accepts optional per-trial or per-contrast ``blocks`` for block-level
   label permutation inside each stratum.
+- :func:`~coco_pipe.dim_reduction.evaluation.stats.leave_one_out_lag` computes
+  z-scored leave-one-subject-out cross-correlation lags over a comparison window
+  with edge and tie diagnostics.
+- :func:`~coco_pipe.dim_reduction.evaluation.stats.ols_slope_summary` summarizes
+  simple OLS slope and intercept with Student-t confidence intervals and a
+  two-sided test against any reference ``null_slope``.
+- :func:`~coco_pipe.dim_reduction.evaluation.stats.permutation_covariate_cluster_table`
+  runs a spatial cluster permutation test for between-subject OLS slopes on a
+  covariate after removing ``null_slope * x``, sharing each permutation across
+  all spatial targets.
 
 .. code-block:: python
 

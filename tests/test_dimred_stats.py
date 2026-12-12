@@ -16,8 +16,11 @@ from coco_pipe.dim_reduction.evaluation.stats import (
     cluster_passes,
     grouped_condition_stats,
     grouped_p_adjust,
+    leave_one_out_lag,
+    ols_slope_summary,
     paired_condition_stats,
     permutation_cluster_1samp_table,
+    permutation_covariate_cluster_table,
     window_mask,
 )
 from coco_pipe.utils import permute_labels_within_strata
@@ -1031,3 +1034,114 @@ def test_attach_cluster_p_overlapping_empty_and_grouped():
     empty_out = attach_cluster_p(table, pd.DataFrame(), "region_name", ["band"])
     assert empty_out[["cluster_p", "cluster_q_fdr"]].isna().all().all()
     assert list(empty_out.index) == [10, 20, 30, 40, 50]
+
+
+def test_leave_one_out_lag_sign_edge_and_tie():
+    times = np.round(np.arange(-1.2, 0.801, 0.01), 6)
+    shifts = np.array([-0.08, -0.04, 0.0, 0.04, 0.08, 0.0, 0.0, 0.0])
+    # Positive shift means later curve: y_i(t) = exp(-((t - shift_i) / 0.12)^2)
+    curves = np.exp(-(((times[None, :] - shifts[:, None]) / 0.12) ** 2))
+    out = leave_one_out_lag(curves, times, window=(-0.8, 0.4), max_lag_s=0.25)
+    assert out["valid"].all()
+    assert not out["at_edge"].any() and not out["tied"].any()
+    assert out["lags"][:5] == pytest.approx(shifts[:5], abs=0.015)
+    assert (out["peak_correlation"] > 0.99).all()
+
+    # Edge hit (shifted past max_lag_s) and tie (periodic cosine)
+    edge_curve = np.exp(-(((times - 0.35) / 0.12) ** 2))
+    mixed = np.stack([curves, curves], axis=-1)
+    mixed[0, :, 0] = edge_curve
+    # Target 1: periodic cosine (0.20 s) creates tied peaks inside +/-0.25 s.
+    mixed[:, :, 1] = np.cos(2.0 * np.pi * times / 0.20)[None, :]
+    out3 = leave_one_out_lag(mixed, times, window=(-0.8, 0.4), max_lag_s=0.25)
+    assert out3["at_edge"][0, 0] and not out3["valid"][0, 0]
+    assert out3["tied"][:, 1].all() and not out3["valid"][:, 1].any()
+
+
+def test_ols_slope_summary_exact_and_reference_null():
+    x = np.array([0.3, 0.4, 0.5, 0.6, 0.7, 0.8])
+    y = 0.2 - 1.0 * x + np.array([0.02, -0.01, 0.01, -0.02, 0.01, -0.01])
+    s0 = ols_slope_summary(x, y, null_slope=0.0)
+    sm1 = ols_slope_summary(x, y, null_slope=-1.0)
+    assert s0["n_subjects"] == 6
+    assert s0["slope"] == pytest.approx(sm1["slope"], abs=1e-15)
+    assert s0["slope_ci95_low"] < -1.0 < s0["slope_ci95_high"]
+    assert s0["p"] < 1e-4 and sm1["p"] > 0.5
+    # Exact noiseless line against its own slope vs another null
+    exact_null = ols_slope_summary(x, 0.5 - x, null_slope=-1.0)
+    exact_diff = ols_slope_summary(x, 0.5 - x, null_slope=0.0)
+    assert exact_null["t"] == 0.0 and exact_null["p"] == 1.0
+    assert np.isinf(exact_diff["t"]) and exact_diff["p"] == 0.0
+    # Insufficient finite observations
+    short = ols_slope_summary(np.array([1.0, 2.0]), np.array([1.0, 2.0]))
+    assert short["n_subjects"] == 2 and np.isnan(short["slope"])
+
+
+def test_permutation_covariate_cluster_table_null_shift_and_mask():
+    rng = np.random.default_rng(11)
+    n_sub, n_space = 16, 4
+    x = np.linspace(0.35, 0.55, n_sub)
+    noise = rng.normal(0.0, 0.015, size=(n_sub, n_space))
+    # Regions 0 and 1 are adjacent with true slope -1.0; regions 2 and 3 have slope 0.0
+    y = noise.copy()
+    y[:, 0] += -1.0 * x
+    y[:, 1] += -1.0 * x
+    adj = csr_array(
+        [[0, 1, 0, 0], [1, 0, 1, 0], [0, 1, 0, 1], [0, 0, 1, 0]], dtype=float
+    )
+    labels = ["r0", "r1", "r2", "r3"]
+
+    # Against null_slope=0: r0;r1 form one significant negative cluster
+    cl0 = permutation_covariate_cluster_table(
+        y,
+        x,
+        adjacency=adj,
+        space_labels=labels,
+        null_slope=0.0,
+        n_permutations=200,
+        random_state=3,
+    )
+    assert len(cl0) == 1 and cl0.loc[0, "regions"] == "r0;r1"
+    assert cl0.loc[0, "mean_slope"] == pytest.approx(-1.0, abs=0.15)
+    assert cl0.loc[0, "cluster_mass"] < 0.0 and cl0.loc[0, "p_cluster"] <= 0.02
+
+    # Against null_slope=-1: r2;r3 (slope 0) form one positive cluster; r0;r1 do not.
+    clm1 = permutation_covariate_cluster_table(
+        y,
+        x,
+        adjacency=adj,
+        space_labels=labels,
+        null_slope=-1.0,
+        n_permutations=200,
+        random_state=3,
+    )
+    assert len(clm1) == 1 and clm1.loc[0, "regions"] == "r2;r3"
+    assert clm1.loc[0, "cluster_mass"] > 0.0 and clm1.loc[0, "p_cluster"] <= 0.02
+
+    # valid_mask excludes r0;r1 -> no cluster against null_slope=0
+    masked = permutation_covariate_cluster_table(
+        y,
+        x,
+        adjacency=adj,
+        space_labels=labels,
+        null_slope=0.0,
+        valid_mask=np.array([False, False, True, True]),
+        n_permutations=100,
+        random_state=3,
+    )
+    assert masked.loc[0, "cluster_idx"] == 0 and np.isfinite(
+        masked.loc[0, "cluster_forming_t"]
+    )
+
+    # Empty valid_mask -> untestable placeholder with NaN cluster_forming_t
+    empty = permutation_covariate_cluster_table(
+        y,
+        x,
+        adjacency=adj,
+        space_labels=labels,
+        valid_mask=np.zeros(n_space, dtype=bool),
+        n_permutations=50,
+    )
+    assert empty.loc[0, "cluster_idx"] == 0 and np.isnan(
+        empty.loc[0, "cluster_forming_t"]
+    )
