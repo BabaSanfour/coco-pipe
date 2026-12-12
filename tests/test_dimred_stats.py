@@ -16,8 +16,10 @@ from coco_pipe.dim_reduction.evaluation.stats import (
     cluster_passes,
     grouped_condition_stats,
     grouped_p_adjust,
+    leave_one_out_lag,
     paired_condition_stats,
     permutation_cluster_1samp_table,
+    permutation_covariate_cluster_table,
     window_mask,
 )
 from coco_pipe.utils import permute_labels_within_strata
@@ -1031,3 +1033,103 @@ def test_attach_cluster_p_overlapping_empty_and_grouped():
     empty_out = attach_cluster_p(table, pd.DataFrame(), "region_name", ["band"])
     assert empty_out[["cluster_p", "cluster_q_fdr"]].isna().all().all()
     assert list(empty_out.index) == [10, 20, 30, 40, 50]
+
+
+def test_leave_one_out_lag_sign_edge_and_tie():
+    times = np.round(np.arange(-1.2, 0.801, 0.01), 6)
+    shifts = np.zeros(20)
+    shifts[:5] = np.array([-0.08, -0.04, 0.0, 0.04, 0.08])
+    curves = np.exp(-(((times[None, :] - shifts[:, None]) / 0.12) ** 2))
+    mixed = np.stack([curves, curves], axis=-1)
+    out = leave_one_out_lag(mixed, times, window=(-0.8, 0.4), max_lag_s=0.25)
+    assert out["valid"].all()
+    assert not out["at_edge"].any()
+    assert not out["tied"].any()
+    assert out["lags"][:, 0] == pytest.approx(shifts, abs=1e-9)
+    assert out["lags"][:, 1] == pytest.approx(shifts, abs=1e-9)
+
+    # Edge hit (shifted past max_lag_s) and tie (periodic cosine)
+    edge_curve = np.exp(-(((times - 0.35) / 0.12) ** 2))
+    mixed[0, :, 0] = edge_curve
+    mixed[:, :, 1] = np.cos(2.0 * np.pi * times / 0.20)[None, :]
+    out3 = leave_one_out_lag(mixed, times, window=(-0.8, 0.4), max_lag_s=0.25)
+    assert out3["at_edge"][0, 0]
+    assert not out3["valid"][0, 0]
+    assert out3["tied"][:, 1].all()
+    assert not out3["valid"][:, 1].any()
+
+
+def test_permutation_covariate_cluster_table_null_shift_and_mask():
+    n_sub = 16
+    n_space = 4
+    x = np.linspace(0.35, 0.55, n_sub)
+    x0 = x - x.mean()
+    # Deterministic residual orthogonal to 1 and x0 gives exact OLS slopes.
+    raw = np.cos(np.arange(n_sub) * 1.7)
+    resid = raw - raw.mean()
+    resid = resid - (np.dot(resid, x0) / np.dot(x0, x0)) * x0
+    resid = 0.01 * resid / np.linalg.norm(resid)
+    y = np.column_stack([-1.0 * x + resid, -1.0 * x + resid, resid, resid])
+    ss_x = float(np.dot(x0, x0))
+    ss_e = float(np.dot(resid, resid))
+    expected_t = float(np.sqrt((n_sub - 2) * ss_x / ss_e))
+    adj = csr_array(
+        [[0, 1, 0, 0], [1, 0, 1, 0], [0, 1, 0, 1], [0, 0, 1, 0]], dtype=float
+    )
+    labels = ["r0", "r1", "r2", "r3"]
+
+    cl0 = permutation_covariate_cluster_table(
+        y,
+        x,
+        adjacency=adj,
+        space_labels=labels,
+        null_slope=0.0,
+        n_permutations=200,
+        random_state=3,
+    )
+    assert len(cl0) == 1
+    assert cl0.loc[0, "regions"] == "r0;r1"
+    assert cl0.loc[0, "mean_slope"] == pytest.approx(-1.0, abs=1e-9)
+    assert cl0.loc[0, "cluster_mass"] == pytest.approx(-2.0 * expected_t, abs=1e-9)
+    assert cl0.loc[0, "p_cluster"] == pytest.approx(1.0 / 201.0, abs=1e-12)
+
+    clm1 = permutation_covariate_cluster_table(
+        y,
+        x,
+        adjacency=adj,
+        space_labels=labels,
+        null_slope=-1.0,
+        n_permutations=200,
+        random_state=3,
+    )
+    assert len(clm1) == 1
+    assert clm1.loc[0, "regions"] == "r2;r3"
+    assert clm1.loc[0, "mean_slope"] == pytest.approx(0.0, abs=1e-9)
+    assert clm1.loc[0, "cluster_mass"] == pytest.approx(2.0 * expected_t, abs=1e-9)
+    assert clm1.loc[0, "p_cluster"] == pytest.approx(1.0 / 201.0, abs=1e-12)
+
+    masked = permutation_covariate_cluster_table(
+        y,
+        x,
+        adjacency=adj,
+        space_labels=labels,
+        null_slope=0.0,
+        valid_mask=np.array([False, False, True, True]),
+        n_permutations=100,
+        random_state=3,
+    )
+    assert masked.loc[0, "cluster_idx"] == 0
+    assert masked.loc[0, "cluster_forming_t"] == pytest.approx(
+        float(t.ppf(0.975, n_sub - 2)), abs=1e-9
+    )
+
+    empty = permutation_covariate_cluster_table(
+        y,
+        x,
+        adjacency=adj,
+        space_labels=labels,
+        valid_mask=np.zeros(n_space, dtype=bool),
+        n_permutations=50,
+    )
+    assert empty.loc[0, "cluster_idx"] == 0
+    assert np.isnan(empty.loc[0, "cluster_forming_t"])
