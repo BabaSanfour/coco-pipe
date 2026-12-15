@@ -560,3 +560,85 @@ of shape ``(..., n_features)``, a loading matrix ``components`` of shape
    scores = project_basis(X_new, components, mean)         # (..., k)
    ratios = projected_explained_variance(X_new, components, mean)
    total_ratio = ratios.sum()   # total variance fraction captured by the basis
+
+---
+
+11. Statistical Tables (``grouped_p_adjust``, ``permutation_cluster_1samp_table``, ``cluster_p_adjust``)
+------------------------------------------------------------------------------------------------------
+
+:func:`~coco_pipe.dim_reduction.evaluation.stats.grouped_p_adjust` and
+:func:`~coco_pipe.dim_reduction.evaluation.stats.permutation_cluster_1samp_table`
+(both re-exported from :mod:`coco_pipe.dim_reduction` and
+:mod:`coco_pipe.dim_reduction.evaluation`) build tidy :class:`pandas.DataFrame`
+statistical summaries directly from tables and arrays.
+
+- :func:`~coco_pipe.dim_reduction.evaluation.stats.grouped_p_adjust` applies
+  Benjamini-Hochberg false discovery rate control (``method="bh"``,
+  :func:`scipy.stats.false_discovery_control`) or Holm's step-down familywise
+  error rate control (``method="holm"``) independently within groups
+  defined by ``group_cols`` (or across all rows when ``group_cols`` is empty).
+  It preserves the input index, leaves non-finite p-values as ``NaN``, and
+  optionally writes a boolean rejection column ``reject_col`` at ``alpha``.
+- :func:`~coco_pipe.dim_reduction.evaluation.stats.permutation_cluster_1samp_table`
+  wraps :func:`mne.stats.permutation_cluster_1samp_test` and
+  :func:`mne.stats.spatio_temporal_cluster_1samp_test` for one-sample
+  sign-flip cluster tests in three modes: 1D temporal
+  ``(n_subjects, n_times)`` with ``times``, 2D spatial
+  ``(n_subjects, n_space)`` with ``adjacency`` and ``times=None``, and 3D
+  spatiotemporal ``(n_subjects, n_times, n_space)`` with ``times`` and
+  ``adjacency`` (a matrix is required whenever there is a spatial axis).
+  The temporal mode requires ``adjacency=None``. It drops subjects
+  with non-finite values, reports each cluster's extent, peak location, member labels
+  (``regions``, spatial modes), mean difference, 95% confidence interval,
+  Cohen's ``d_z``, cluster mass, and cluster p-value, and emits a single
+  ``cluster_idx=0`` placeholder row when fewer than two finite subjects remain
+  or no cluster exceeds the threshold.
+- :func:`~coco_pipe.dim_reduction.evaluation.stats.cluster_p_adjust` takes the
+  rows of several cluster tests, gives each tested unit (``unit_cols``) one
+  p-value, its smallest cluster p-value (1 when the test ran without a cluster,
+  ``NaN`` when too few subjects remained), and adjusts these across units
+  within ``group_cols`` with :func:`grouped_p_adjust`.
+- :func:`~coco_pipe.dim_reduction.evaluation.stats.nested_cv_ols_r2` computes
+  pooled out-of-fold OLS :math:`R^2` (total sum of squares referenced to each
+  training fold's mean) over candidate predictors ``(n_candidates, n_samples,
+  n_times, n_features)`` and targets ``(n_samples, n_times, n_targets)``,
+  masking non-finite ``(sample, time)`` pairs and selecting one candidate per
+  outer fold and target by inner cross-validation over ``selection_mask``.
+
+.. code-block:: python
+
+   from coco_pipe.dim_reduction import (
+       grouped_p_adjust,
+       permutation_cluster_1samp_table,
+   )
+
+   # Benjamini-Hochberg FDR within independent families
+   corrected = grouped_p_adjust(
+       stats_df,
+       group_cols=("band", "metric"),
+       method="bh",
+       p_col="p",
+       q_col="q_fdr",
+       alpha=0.05,
+       reject_col="reject",
+   )
+
+   # 1D temporal cluster permutation table
+   clusters_1d = permutation_cluster_1samp_table(
+       diff_curves,             # (n_subjects, n_times)
+       times=times_s,
+       cluster_forming_p=0.05,
+       n_permutations=10_000,
+       tail=0,
+       random_state=0,
+   )
+
+   # 3D spatiotemporal cluster permutation table
+   clusters_3d = permutation_cluster_1samp_table(
+       diff_maps,               # (n_subjects, n_times, n_regions)
+       times=times_s,
+       adjacency=region_adj,
+       space_labels=region_names,
+       n_permutations=10_000,
+       random_state=0,
+   )

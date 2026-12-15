@@ -57,8 +57,12 @@ from .evaluation.metrics import (
     trustworthiness,
 )
 from .evaluation.stats import (
+    cluster_p_adjust,
     grouped_condition_stats,
+    grouped_p_adjust,
+    nested_cv_ols_r2,
     paired_condition_stats,
+    permutation_cluster_1samp_table,
     window_mask,
 )
 from .evaluation.velocity import compute_velocity_fields
@@ -148,6 +152,7 @@ __all__ = [
     "build_eval_request",
     "build_fit_request",
     "build_record",
+    "cluster_p_adjust",
     "component_stability",
     "compute_coranking_matrix",
     "compute_mrre",
@@ -155,6 +160,7 @@ __all__ = [
     "continuity",
     "flip_pc_scores_for_consistency",
     "grouped_condition_stats",
+    "grouped_p_adjust",
     "interpret_features",
     "lcmc",
     "leave_one_out_stability",
@@ -162,9 +168,11 @@ __all__ = [
     "load_fit_runs",
     "match_components",
     "moving_average",
+    "nested_cv_ols_r2",
     "occurrence_aligned_positions",
     "paired_condition_stats",
     "parse_eval_specs",
+    "permutation_cluster_1samp_table",
     "prepare_eval_inputs",
     "project_basis",
     "projected_explained_variance",
