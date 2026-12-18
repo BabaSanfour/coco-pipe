@@ -921,6 +921,54 @@ class ExperimentResult:
             return pd.DataFrame()
         return pd.concat(frames, ignore_index=True)
 
+    def _resolve_single_model(self, model: str | None) -> str:
+        if model is not None:
+            return model
+        models = [
+            m
+            for m, res in self.raw.items()
+            if isinstance(res, dict) and "error" not in res
+        ]
+        if len(models) != 1:
+            raise ValueError(
+                f"Specify model= when the result holds {len(models)} "
+                f"model(s): {models}."
+            )
+        return models[0]
+
+    def get_extra_predictions(
+        self,
+        model: str | None = None,
+        aggregate: Literal["mean"] | None = "mean",
+    ) -> np.ndarray:
+        """
+        Return per-fold or fold-averaged predictions on ``X_extra``.
+
+        Requires passing ``X_extra`` to :meth:`Experiment.run`. Each outer
+        fold's fitted estimator scores ``X_extra`` before teardown, and the
+        predictions are averaged across folds when ``aggregate="mean"`` (or
+        returned stacked as ``(n_folds, n_extra, ...)`` when
+        ``aggregate=None``).
+        """
+        if aggregate not in ("mean", None):
+            raise ValueError(f"aggregate must be 'mean' or None; got {aggregate!r}.")
+        model = self._resolve_single_model(model)
+        predictions = self.raw.get(model, {}).get("predictions", [])
+        key = next(
+            (
+                k
+                for k in ("extra_y_proba", "extra_y_score", "extra_y_pred")
+                if predictions and all(k in fold for fold in predictions)
+            ),
+            None,
+        )
+        if key is None:
+            raise ValueError(
+                f"{model!r} has no extra predictions: pass X_extra to Experiment.run()."
+            )
+        stacked = np.stack([np.asarray(fold[key]) for fold in predictions], axis=0)
+        return np.mean(stacked, axis=0) if aggregate == "mean" else stacked
+
     def predict(
         self,
         X: Any,
@@ -955,18 +1003,7 @@ class ExperimentResult:
             )
         if aggregate not in ("mean", None):
             raise ValueError(f"aggregate must be 'mean' or None; got {aggregate!r}.")
-        if model is None:
-            models = [
-                m
-                for m, res in self.raw.items()
-                if isinstance(res, dict) and "error" not in res
-            ]
-            if len(models) != 1:
-                raise ValueError(
-                    f"Specify model= when the result holds {len(models)} "
-                    f"model(s): {models}."
-                )
-            model = models[0]
+        model = self._resolve_single_model(model)
         estimators = self.raw.get(model, {}).get("estimators")
         if not estimators:
             raise ValueError(

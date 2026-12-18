@@ -608,3 +608,84 @@ def test_restore_refuses_a_checkpoint_missing_trained_weights(tmp_path):
     head_only = fit("linear_probe").checkpoint_path_
     with pytest.raises(ValueError, match="lacks weights this model trains"):
         fit("full").restore_checkpoint(head_only)
+
+
+def test_experiment_x_extra_predictions():
+    import torch
+
+    from coco_pipe.decoding.configs import LinearSVCConfig, LogisticRegressionConfig
+    from coco_pipe.io import DataContainer
+
+    X, y, groups = _data()
+    X_extra = X[:4]
+    cv = CVConfig(strategy="stratified_group_kfold", n_splits=2, group_key="subject")
+    cfg = ExperimentConfig(
+        models={
+            "neural": NeuralFineTuneConfig(
+                model_key="cbramod",
+                backend="fake",
+                sfreq=200,
+                ch_names=["C3", "C4"],
+                trainer={"max_epochs": 1, "batch_size": 4, "validation_fraction": 0.0},
+            )
+        },
+        cv=cv,
+        metrics=["accuracy"],
+        random_state=0,
+        n_jobs=1,
+    )
+
+    torch.manual_seed(0)
+    res_none = Experiment(cfg).run(X, y, groups=groups)
+    torch.manual_seed(0)
+    res_extra = Experiment(cfg).run(X, y, groups=groups, X_extra=X_extra)
+    torch.manual_seed(0)
+    res_ret = Experiment(cfg.model_copy(update={"return_estimator": True})).run(
+        X, y, groups=groups
+    )
+
+    assert res_none.get_predictions().equals(res_extra.get_predictions())
+    assert all("extra_y_proba" not in f for f in res_none.raw["neural"]["predictions"])
+    with pytest.raises(ValueError, match="no extra predictions"):
+        res_none.get_extra_predictions()
+    assert "estimators" not in res_extra.raw["neural"]
+
+    mean_proba = res_extra.get_extra_predictions(aggregate="mean")
+    fold_proba = res_extra.get_extra_predictions(aggregate=None)
+    assert mean_proba.shape == (len(X_extra), 2)
+    assert fold_proba.shape == (2, len(X_extra), 2)
+    np.testing.assert_allclose(fold_proba.mean(axis=0), mean_proba)
+    np.testing.assert_allclose(
+        mean_proba,
+        res_ret.predict(X_extra, method="predict_proba", aggregate="mean"),
+    )
+
+    # Classical models (predict_proba + decision_function) and DataContainer X_extra
+    X_tab = X.mean(axis=-1)
+    X_tab_extra = DataContainer(X=X_tab[:4], dims=("obs", "feature"))
+    cls_cfg = ExperimentConfig(
+        models={
+            "lr": LogisticRegressionConfig(max_iter=200),
+            "svc": LinearSVCConfig(max_iter=500),
+        },
+        cv=cv,
+        metrics=["accuracy"],
+        random_state=0,
+        n_jobs=1,
+    )
+    cls_extra = Experiment(cls_cfg).run(X_tab, y, groups=groups, X_extra=X_tab_extra)
+    cls_ret = Experiment(cls_cfg.model_copy(update={"return_estimator": True})).run(
+        X_tab, y, groups=groups
+    )
+    np.testing.assert_allclose(
+        cls_extra.get_extra_predictions(model="lr", aggregate="mean"),
+        cls_ret.predict(
+            X_tab_extra, model="lr", method="predict_proba", aggregate="mean"
+        ),
+    )
+    np.testing.assert_allclose(
+        cls_extra.get_extra_predictions(model="svc", aggregate="mean"),
+        cls_ret.predict(
+            X_tab_extra, model="svc", method="decision_function", aggregate="mean"
+        ),
+    )
