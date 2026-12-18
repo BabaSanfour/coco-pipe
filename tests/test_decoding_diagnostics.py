@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from coco_pipe.decoding import proba_columns
 from coco_pipe.decoding._diagnostics import (
     confusion_matrix_frame,
     curve_score_groups,
@@ -16,6 +17,19 @@ from coco_pipe.decoding._diagnostics import (
     time_value,
     unit_indices,
 )
+
+
+def test_proba_columns():
+    cols = pd.Index(
+        ["y_true", "y_proba_10", "y_proba_2", "y_pred", "y_proba_0", "y_proba_1"]
+    )
+    assert proba_columns(cols) == [
+        "y_proba_0",
+        "y_proba_1",
+        "y_proba_2",
+        "y_proba_10",
+    ]
+    assert proba_columns(["y_true", "y_pred"]) == []
 
 
 def test_time_value():
