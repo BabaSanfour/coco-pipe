@@ -632,6 +632,9 @@ class BackendBase(BaseEstimator, TransformerMixin, ABC):
                 iterator_train__shuffle=True,
                 callbacks=callbacks,
                 precision=self._precision,
+                # PyTorch >= 2.16 rejects weights_only=True on legacy non-zipfile
+                # tensor storage blobs emitted by pickle.dump in skorch's __getstate__.
+                torch_load_kwargs={"weights_only": False},
                 **net_kwargs,
             )
 

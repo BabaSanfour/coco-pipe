@@ -442,6 +442,23 @@ def test_topological_signature_distance():
     assert reducers.TopologicalAEReducer(device="auto").device in {"cpu", "cuda", "mps"}
 
 
+def test_topologicalae_loads_under_strict_torch_load(tmp_path, monkeypatch):
+    import torch
+
+    orig_load = torch.load
+
+    def _strict_load(f, *args, **kwargs):
+        assert kwargs.get("weights_only") is False
+        return orig_load(f, *args, **kwargs)
+
+    reducer = reducers.TopologicalAEReducer(**SETTINGS["TopologicalAEReducer"]).fit(X)
+    assert reducer.model.torch_load_kwargs == {"weights_only": False}
+    reducer.save(tmp_path / "topoae.joblib")
+    monkeypatch.setattr(torch, "load", _strict_load)
+    loaded = BaseReducer.load(tmp_path / "topoae.joblib")
+    np.testing.assert_allclose(loaded.transform(X), reducer.transform(X))
+
+
 # --- extending BaseReducer ------------------------------------------------------------
 
 

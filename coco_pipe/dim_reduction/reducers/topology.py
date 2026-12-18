@@ -33,7 +33,13 @@ from .base import ArrayLike, BaseReducer
 
 __all__ = ["TopologicalAEReducer", "TopologicalSignatureDistance"]
 
-_SKORCH_ALLOWED_PARAMS = {"callbacks", "dataset", "optimizer", "train_split"}
+_SKORCH_ALLOWED_PARAMS = {
+    "callbacks",
+    "dataset",
+    "optimizer",
+    "torch_load_kwargs",
+    "train_split",
+}
 
 
 def _load_torch():
@@ -396,7 +402,10 @@ class TopologicalAEReducer(BaseReducer):
 
         self.device = resolve_device(self.requested_device)
         self.input_dim_ = int(X_cast.shape[1])
+        # PyTorch >= 2.16 rejects weights_only=True on legacy non-zipfile tensor
+        # storage blobs emitted by pickle.dump in skorch's __getstate__.
         estimator_kwargs = {
+            "torch_load_kwargs": {"weights_only": False},
             **_filter_skorch_params(self.params),
             "module": topology_ae_cls,
             "module__input_dim": self.input_dim_,

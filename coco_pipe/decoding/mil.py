@@ -310,6 +310,9 @@ class ABMILClassifier(ClassifierMixin, BaseEstimator):
                 iterator_train__collate_fn=_SubsampleCollate(self.max_instances, seed),
                 device=device,
                 verbose=0,
+                # PyTorch >= 2.16 rejects weights_only=True on legacy non-zipfile
+                # tensor storage blobs emitted by pickle.dump in skorch's __getstate__.
+                torch_load_kwargs={"weights_only": False},
             )
             self.nets_.append(net.fit(bags, y_bag))
 
