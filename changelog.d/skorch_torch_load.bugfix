@@ -1,0 +1,1 @@
+Pass ``torch_load_kwargs={"weights_only": False}`` to skorch estimators in ``TopologicalAEReducer``, ``ABMILClassifier``, and foundation-model training so joblib-saved estimators unpickle cleanly under PyTorch 2.16+, which rejects ``weights_only=True`` on the legacy non-zipfile tensor blobs emitted by ``pickle.dump`` in skorch's ``__getstate__``.

@@ -442,6 +442,39 @@ def test_topological_signature_distance():
     assert reducers.TopologicalAEReducer(device="auto").device in {"cpu", "cuda", "mps"}
 
 
+def test_topological_ae_unpickles_under_strict_legacy_torch_load(tmp_path, monkeypatch):
+    """Saved TopologicalAEReducer loads when torch.load rejects legacy weights_only."""
+    import pickle
+    import zipfile
+
+    import torch
+
+    reducer = reducers.TopologicalAEReducer(
+        n_components=2, epochs=2, batch_size=16, device="cpu"
+    ).fit(X)
+    assert reducer.model.torch_load_kwargs == {"weights_only": False}
+
+    path = tmp_path / "topoae.joblib"
+    reducer.save(path)
+
+    orig_load = torch.load
+
+    def _strict_torch_load(f, *args, **kwargs):
+        if kwargs.get("weights_only", True) and hasattr(f, "seek"):
+            pos = f.tell()
+            is_zip = zipfile.is_zipfile(f)
+            f.seek(pos)
+            if not is_zip:
+                raise pickle.UnpicklingError(
+                    "Cannot use weights_only=True with a non-zipfile checkpoint"
+                )
+        return orig_load(f, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "load", _strict_torch_load)
+    loaded = BaseReducer.load(path)
+    np.testing.assert_allclose(loaded.transform(X), reducer.transform(X))
+
+
 # --- extending BaseReducer ------------------------------------------------------------
 
 

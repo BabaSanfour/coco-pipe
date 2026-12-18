@@ -170,3 +170,40 @@ def test_abmil_rejects_invalid_bags():
         clf.predict_proba(X)
     with pytest.raises(ValueError, match="features"):
         clf.predict_proba(X[:, :-1], groups=groups)
+
+
+def test_abmil_unpickles_under_strict_legacy_torch_load(tmp_path, monkeypatch):
+    """Saved ABMILClassifier loads when torch.load rejects legacy weights_only."""
+    import pickle
+    import zipfile
+
+    import joblib
+    import torch
+
+    X, y, groups, _ = _make_bag_data(n_bags=12, seed=3)
+    clf = ABMILClassifier(
+        att_dim=8, hidden_dim=8, max_epochs=2, val_fraction=0.0, random_state=0
+    ).fit(X, y, groups=groups)
+    assert clf.nets_[0].torch_load_kwargs == {"weights_only": False}
+
+    path = tmp_path / "abmil.joblib"
+    joblib.dump(clf, path)
+
+    orig_load = torch.load
+
+    def _strict_torch_load(f, *args, **kwargs):
+        if kwargs.get("weights_only", True) and hasattr(f, "seek"):
+            pos = f.tell()
+            is_zip = zipfile.is_zipfile(f)
+            f.seek(pos)
+            if not is_zip:
+                raise pickle.UnpicklingError(
+                    "Cannot use weights_only=True with a non-zipfile checkpoint"
+                )
+        return orig_load(f, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "load", _strict_torch_load)
+    loaded = joblib.load(path)
+    np.testing.assert_allclose(
+        loaded.predict_proba(X, groups=groups), clf.predict_proba(X, groups=groups)
+    )
