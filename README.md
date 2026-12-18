@@ -94,19 +94,7 @@ Full installation:
 uv pip install -e ".[full,test]"
 ```
 
-### Unreleased mne-bids and braindecode fixes
-
-`BIDSDataset` reads saved epochs (`*_epo.fif`) with `mne_bids.read_epochs_bids`,
-which reads FIF epochs from mne-bids PR
-[#1679](https://github.com/mne-tools/mne-bids/pull/1679) on, on its `main` until
-its next release:
-
-```bash
-pip install "mne-bids @ git+https://github.com/mne-tools/mne-bids.git@main"
-```
-
-With the released mne-bids, loading saved epochs fails and the tests that need it
-are skipped. CI runs them in a separate job on mne-bids `main`.
+### Unreleased scikit-learn
 
 coco-pipe needs scikit-learn 1.10 (its metadata auto-requests, and
 `LogisticRegression(alpha, l1_ratio)`), on its nightly builds until its release, due

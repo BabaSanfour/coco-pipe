@@ -55,10 +55,11 @@ dependencies = [
   # Report text is markdown; without this package the report silently falls
   # back to escaped plain text (literal ** and backticks).
   "markdown",
-  # mne-bids 0.20 only locks shared files with filelock>=3.20.4
   # colin27_1020 / colin27_1005 montage names
   "mne>=1.13",
-  "mne-bids>=0.20",
+  # read_epochs_bids reads saved FIF epochs
+  "mne-bids>=0.21",
+  # mne-bids only locks shared files with filelock>=3.20.4
   "filelock>=3.20.4",
 ]
 
@@ -289,6 +290,7 @@ filterwarnings = [
   "ignore:invalid escape sequence:SyntaxWarning",
   "ignore:A window was not provided:UserWarning",
   "ignore:Skipping device .* does not support Metal:UserWarning",
+  "ignore:Did not find any .* associated with.*:RuntimeWarning",
 ]
 
 [tool.ruff]

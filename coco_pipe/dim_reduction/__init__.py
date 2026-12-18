@@ -19,6 +19,13 @@ from .artifacts import (
 )
 from .config import DEFAULT_EVAL_GROUP_COL, METHODS, parse_eval_specs
 from .core import DimReduction
+from .evaluation.basis import (
+    component_stability,
+    leave_one_out_stability,
+    project_basis,
+    projected_explained_variance,
+    split_half_stability,
+)
 from .evaluation.geometry import (
     moving_average,
     smooth_trajectory,
@@ -26,9 +33,12 @@ from .evaluation.geometry import (
     trajectory_auc_speed,
     trajectory_cohesion,
     trajectory_curvature,
+    trajectory_curve_summary,
+    trajectory_cv_separation_speed,
     trajectory_dispersion,
     trajectory_displacement,
     trajectory_distance_from_center,
+    trajectory_equal_n_separation_speed,
     trajectory_intra_spread,
     trajectory_jerk,
     trajectory_path_length,
@@ -46,7 +56,11 @@ from .evaluation.metrics import (
     shepard_diagram_data,
     trustworthiness,
 )
-from .evaluation.stats import grouped_condition_stats, paired_condition_stats
+from .evaluation.stats import (
+    grouped_condition_stats,
+    paired_condition_stats,
+    window_mask,
+)
 from .evaluation.velocity import compute_velocity_fields
 from .pipeline import (
     POOLED_CONDITION,
@@ -134,6 +148,7 @@ __all__ = [
     "build_eval_request",
     "build_fit_request",
     "build_record",
+    "component_stability",
     "compute_coranking_matrix",
     "compute_mrre",
     "compute_velocity_fields",
@@ -142,6 +157,7 @@ __all__ = [
     "grouped_condition_stats",
     "interpret_features",
     "lcmc",
+    "leave_one_out_stability",
     "load_fit_artifact",
     "load_fit_runs",
     "match_components",
@@ -150,6 +166,8 @@ __all__ = [
     "paired_condition_stats",
     "parse_eval_specs",
     "prepare_eval_inputs",
+    "project_basis",
+    "projected_explained_variance",
     "run_eval",
     "run_fit",
     "run_fit_group",
@@ -158,14 +176,18 @@ __all__ = [
     "shepard_diagram_data",
     "slice_fit_artifact",
     "smooth_trajectory",
+    "split_half_stability",
     "supports_nested_components",
     "trajectory_acceleration",
     "trajectory_auc_speed",
     "trajectory_cohesion",
     "trajectory_curvature",
+    "trajectory_curve_summary",
+    "trajectory_cv_separation_speed",
     "trajectory_dispersion",
     "trajectory_displacement",
     "trajectory_distance_from_center",
+    "trajectory_equal_n_separation_speed",
     "trajectory_intra_spread",
     "trajectory_jerk",
     "trajectory_path_length",
@@ -178,6 +200,7 @@ __all__ = [
     "update_runs",
     "valid_component_sweep",
     "valid_n_components_for_container",
+    "window_mask",
     "write_run_status",
 ]
 

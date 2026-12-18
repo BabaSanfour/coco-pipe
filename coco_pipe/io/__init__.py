@@ -9,6 +9,7 @@ from ._constants import (
     EMBEDDING_VIEWS,
 )
 from ._serialization import (
+    atomic_path,
     load_object,
     read_json,
     read_table,
@@ -86,6 +87,7 @@ __all__ = [
     "SubjectDropRecord",
     "TabularConfig",
     "aggregate_recordings",
+    "atomic_path",
     "compute_constant_feature_summary",
     "compute_feature_missingness",
     "compute_row_outlier_scores",

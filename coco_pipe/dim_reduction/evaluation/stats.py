@@ -11,6 +11,8 @@ permutation_null_separation_auc
     Label-permutation test of the separation AUC of one contrast.
 permutation_familywise_separation_auc
     Max-statistic permutation test over several results and contrasts.
+window_mask
+    Boolean mask selecting time points inside an inclusive window.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ __all__ = [
     "paired_condition_stats",
     "permutation_familywise_separation_auc",
     "permutation_null_separation_auc",
+    "window_mask",
 ]
 
 
@@ -217,11 +220,48 @@ def grouped_condition_stats(
     return out
 
 
-def _window_mask(times: np.ndarray, window: tuple[float, float] | None) -> np.ndarray:
-    """Return the time points inside ``window`` (all of them without one)."""
+def window_mask(
+    times: np.ndarray,
+    window: tuple[float, float] | None,
+    *,
+    tol: float = 0.0,
+) -> np.ndarray:
+    """Return a boolean mask selecting time points inside ``window``.
+
+    Parameters
+    ----------
+    times : np.ndarray
+        Time coordinates.
+    window : tuple of (float, float) or None
+        Inclusive ``(tmin, tmax)`` bounds, or ``None`` to select every point.
+    tol : float, default=0.0
+        Non-negative boundary tolerance: selects points satisfying
+        ``tmin - tol <= t <= tmax + tol``.
+
+    Returns
+    -------
+    np.ndarray of bool
+        Boolean mask with the same shape as ``times``.
+
+    Raises
+    ------
+    ValueError
+        If ``tol`` is negative or non-finite, or if ``window`` is not a finite
+        ``(tmin, tmax)`` pair with ``tmin <= tmax``.
+    """
+    t = np.asarray(times, dtype=float)
+    if not np.isfinite(tol) or tol < 0.0:
+        raise ValueError(f"`tol` must be finite and >= 0; got {tol}.")
     if window is None:
-        return np.ones_like(times, dtype=bool)
-    return (times >= window[0]) & (times <= window[1])
+        return np.ones(t.shape, dtype=bool)
+    if len(window) != 2:
+        raise ValueError(f"`window` must be a (tmin, tmax) pair; got {window!r}.")
+    tmin, tmax = float(window[0]), float(window[1])
+    if not (np.isfinite(tmin) and np.isfinite(tmax)) or tmin > tmax:
+        raise ValueError(
+            f"`window` bounds must be finite with tmin <= tmax; got {window!r}."
+        )
+    return (t >= tmin - tol) & (t <= tmax + tol)
 
 
 def _pooled_separation(
@@ -407,7 +447,7 @@ def permutation_null_separation_auc(
         np.zeros(codes.size) if strata is None else strata,
         "the contrast",
     )
-    mask = _window_mask(result.times, window)
+    mask = window_mask(result.times, window)
 
     def _auc(labels: np.ndarray) -> float:
         return _separation_auc(
@@ -560,7 +600,7 @@ def permutation_familywise_separation_auc(
         strict=True,
     ):
         _check_swappable(codes, a, b, row, repr(name))
-    masks = {key: _window_mask(member.times, window) for key, member in members}
+    masks = {key: window_mask(member.times, window) for key, member in members}
 
     def _family(labels_per_contrast: list[np.ndarray]) -> np.ndarray:
         return np.array(

@@ -47,6 +47,7 @@ Author: Hamza Abdelhedi (hamza.abdelhedi@umontreal.ca)
 from __future__ import annotations
 
 import itertools
+from typing import Any
 
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
@@ -58,9 +59,12 @@ __all__ = [
     "trajectory_auc_speed",
     "trajectory_cohesion",
     "trajectory_curvature",
+    "trajectory_curve_summary",
+    "trajectory_cv_separation_speed",
     "trajectory_dispersion",
     "trajectory_displacement",
     "trajectory_distance_from_center",
+    "trajectory_equal_n_separation_speed",
     "trajectory_intra_spread",
     "trajectory_jerk",
     "trajectory_path_length",
@@ -158,7 +162,7 @@ def _pairwise_label_timecourses(
     labels: np.ndarray,
     pair_reducer,
     **kwargs,
-) -> dict[tuple[str, str], np.ndarray]:
+) -> dict[tuple[Any, Any], Any]:
     """Apply a pairwise reducer to each label pair across time."""
     traj, labels, unique_labels = _validate_trial_trajectory_labels(
         traj,
@@ -170,10 +174,7 @@ def _pairwise_label_timecourses(
     for label_a, label_b in itertools.combinations(unique_labels.tolist(), 2):
         samples_a = traj[labels == label_a]
         samples_b = traj[labels == label_b]
-        outputs[(label_a, label_b)] = np.asarray(
-            pair_reducer(samples_a, samples_b, **kwargs),
-            dtype=float,
-        )
+        outputs[(label_a, label_b)] = pair_reducer(samples_a, samples_b, **kwargs)
     return outputs
 
 
@@ -1382,3 +1383,134 @@ def trajectory_turn_time(
         "slope_before": slope_before.reshape(*batch_shape, n_dims),
         "slope_after": slope_after.reshape(*batch_shape, n_dims),
     }
+
+
+def trajectory_curve_summary(
+    curve: np.ndarray, time: np.ndarray
+) -> dict[str, np.ndarray | float]:
+    """Summarize curves ``(..., n_times)`` over finite, strictly increasing ``time``.
+
+    Returns
+    -------
+    dict[str, float | np.ndarray]
+        ``"mean"``, ``"peak"``, ``"peak_time"`` (earliest tie), and ``"auc"``
+        (trapezoidal area under the curve) as floats for 1-D input or arrays of
+        shape ``curve.shape[:-1]``; rows with any non-finite value yield ``NaN``.
+    """
+    t = np.asarray(time, dtype=float)
+    if t.ndim != 1 or not t.size or not np.isfinite(t).all() or (np.diff(t) <= 0).any():
+        raise ValueError("`time` must be non-empty, finite, and strictly increasing.")
+    arr = np.asarray(curve, dtype=float)
+    if arr.ndim < 1 or arr.shape[-1] != t.size:
+        raise ValueError(f"`curve` last axis must have length {t.size}.")
+    flat = arr.reshape(-1, t.size)
+    valid = np.isfinite(flat).all(axis=1)
+    out = {k: np.full(len(flat), np.nan) for k in ("mean", "peak", "peak_time", "auc")}
+    if valid.any():
+        sub = flat[valid]
+        idx = np.argmax(sub, axis=1)
+        out["mean"][valid] = sub.mean(axis=1)
+        out["peak"][valid] = sub[np.arange(len(sub)), idx]
+        out["peak_time"][valid] = t[idx]
+        out["auc"][valid] = np.trapezoid(sub, t, axis=1)
+    if arr.ndim == 1:
+        return {k: float(v[0]) for k, v in out.items()}
+    return {k: v.reshape(arr.shape[:-1]) for k, v in out.items()}
+
+
+def trajectory_equal_n_separation_speed(
+    traj: np.ndarray,
+    labels: np.ndarray,
+    time: np.ndarray,
+    *,
+    smooth_sigma: float = 0.0,
+    n_draws: int = 50,
+    random_state: int | None = 0,
+) -> dict[tuple[Any, Any], dict[str, np.ndarray]]:
+    """Equal-count pairwise centroid separation and Gaussian-smoothed speeds.
+
+    Subsamples the larger class ``n_draws`` times without replacement (once when
+    counts match) on uniformly spaced ``time``; speeds smooth draw means by
+    ``smooth_sigma`` in ``time`` units.
+
+    Returns
+    -------
+    dict[tuple[Any, Any], dict[str, np.ndarray]]
+        Per-pair unsmoothed ``"separation"`` ``(n_times,)`` and smoothed
+        ``"speed_a"``, ``"speed_b"`` ``(n_times - 1,)``.
+    """
+    if n_draws < 1:
+        raise ValueError(f"`n_draws` must be >= 1; got {n_draws}.")
+    t = np.asarray(time, dtype=float)
+    rng = np.random.default_rng(random_state)
+
+    def _pair(sa: np.ndarray, sb: np.ndarray) -> dict[str, np.ndarray]:
+        m = min(len(sa), len(sb))
+        means, speeds = [], []
+        for s in (sa, sb):
+            if len(s) == m:
+                mu = s.mean(axis=0, keepdims=True)
+            else:
+                idx = [rng.choice(len(s), m, replace=False) for _ in range(n_draws)]
+                mu = np.stack([s[i].mean(axis=0) for i in idx])
+            means.append(mu)
+            sm = smooth_trajectory(mu, smooth_sigma, time=t)
+            speeds.append(trajectory_speed(sm, time=t).mean(axis=0))
+        return {
+            "separation": np.linalg.norm(means[0] - means[1], axis=-1).mean(axis=0),
+            "speed_a": speeds[0],
+            "speed_b": speeds[1],
+        }
+
+    return _pairwise_label_timecourses(traj, labels, _pair)
+
+
+def trajectory_cv_separation_speed(
+    traj: np.ndarray,
+    labels: np.ndarray,
+    time: np.ndarray,
+    *,
+    smooth_sigma: float = 0.0,
+    n_splits: int = 20,
+    random_state: int | None = 0,
+) -> dict[tuple[Any, Any], dict[str, np.ndarray]]:
+    """Cross-validated split-half squared separation and squared speeds.
+
+    Averages cross-half inner products over ``n_splits`` random trial halves on
+    uniformly spaced ``time``; velocities smooth half means by ``smooth_sigma``.
+
+    Returns
+    -------
+    dict[tuple[Any, Any], dict[str, np.ndarray]]
+        Per-pair unsmoothed ``"separation_sq"`` ``(n_times,)`` and smoothed
+        ``"speed_sq_a"``, ``"speed_sq_b"`` ``(n_times - 1,)``; values can be
+        negative, and a group with fewer than two trials gives ``NaN``.
+    """
+    if n_splits < 1:
+        raise ValueError(f"`n_splits` must be >= 1; got {n_splits}.")
+    t = np.asarray(time, dtype=float)
+    rng = np.random.default_rng(random_state)
+
+    def _pair(sa: np.ndarray, sb: np.ndarray) -> dict[str, np.ndarray]:
+        halves, speeds = [], []
+        for s in (sa, sb):
+            if len(s) < 2:
+                h = np.full((2, 1, *s.shape[1:]), np.nan)
+            else:
+                k = len(s) // 2
+                perms = [rng.permutation(len(s)) for _ in range(n_splits)]
+                h1 = [s[p[:k]].mean(axis=0) for p in perms]
+                h2 = [s[p[k:]].mean(axis=0) for p in perms]
+                h = np.stack([h1, h2])
+            sm = smooth_trajectory(h, smooth_sigma, time=t)
+            vel = np.diff(sm, axis=-2) / np.diff(t)[:, None]
+            halves.append(h)
+            speeds.append(np.sum(vel[0] * vel[1], axis=-1).mean(axis=0))
+        diff = halves[0] - halves[1]
+        return {
+            "separation_sq": np.sum(diff[0] * diff[1], axis=-1).mean(axis=0),
+            "speed_sq_a": speeds[0],
+            "speed_sq_b": speeds[1],
+        }
+
+    return _pairwise_label_timecourses(traj, labels, _pair)

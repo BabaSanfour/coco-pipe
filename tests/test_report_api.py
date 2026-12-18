@@ -58,7 +58,7 @@ def test_dataset_reports_load_their_source(tmp_path, write_bids_epochs):
     tabular = from_tabular(tmp_path / "data.tsv")
     assert tabular.title == "Tabular Report: data.tsv"
 
-    path = write_recording(tmp_path, {"EC": extract([0, 1])})["window"].fpath
+    path = write_recording(tmp_path, {"EC": extract([0, 1])})["base", "window"].fpath
     embeddings = from_embeddings(path, conditions="EC")
     assert embeddings.title == f"Embedding Report: {path.name}"
 

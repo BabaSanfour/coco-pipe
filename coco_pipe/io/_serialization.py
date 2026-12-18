@@ -111,7 +111,7 @@ def write_json(
 
 
 @contextmanager
-def atomic_path(path: Path) -> Iterator[Path]:
+def atomic_path(path: Path | str) -> Iterator[Path]:
     """Yield a temporary sibling of ``path`` to write, then move it onto ``path``.
 
     Each call gets its own temporary name, so processes writing the same file
@@ -119,10 +119,11 @@ def atomic_path(path: Path) -> Iterator[Path]:
     one to finish wins. On an error the temporary file is removed and
     ``path`` is left as it was.
     """
-    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    target = Path(path)
+    tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
     try:
         yield tmp
-        os.replace(tmp, path)
+        os.replace(tmp, target)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
