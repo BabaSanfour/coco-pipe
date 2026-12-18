@@ -8,6 +8,7 @@ electrophysiological and behavioral data.
 
 from coco_pipe.utils import permute_labels_within_strata
 
+from ._diagnostics import proba_columns
 from ._metrics import get_scorer
 from ._specs import SignalMetadata
 from ._splitters import get_cv_splitter
@@ -131,6 +132,7 @@ __all__ = [
     "paired_prediction_test",
     "permute_labels_within_strata",
     "prepare_target",
+    "proba_columns",
     "rank_average",
     "read_sweep",
     "redact_sensitive",
