@@ -1,0 +1,1 @@
+Added `leave_one_out_lag` (cross-correlation lag of each subject's curve against the mean of the other subjects) and `permutation_covariate_cluster_table` (spatial cluster permutation test of between-subject slopes on a covariate) to `coco_pipe.dim_reduction`.
