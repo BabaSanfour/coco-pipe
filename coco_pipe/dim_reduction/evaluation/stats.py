@@ -30,7 +30,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import false_discovery_control, ttest_rel
 
-from coco_pipe.utils import _label_permuter, permute_labels_within_strata
+from coco_pipe.utils import permute_labels_within_strata
 
 from .geometry import trajectory_separation
 
@@ -492,19 +492,20 @@ def permutation_null_separation_auc(
     )
     mask = window_mask(result.times, window)
 
-    if strata is None:
-        labels = np.array([rng.permutation(codes) for _ in range(n_perm)])
-    else:
-        labels = permute_labels_within_strata(
-            codes, strata, random_state=rng, n_permutations=n_perm
+    def _auc(labels: np.ndarray) -> float:
+        return _separation_auc(
+            result, labels, codes_a, codes_b, method, mask, per_subject
         )
-    aucs = np.concatenate(
-        [
-            _separation_aucs(result, rows, codes_a, codes_b, method, mask, per_subject)
-            for rows in (codes[None], *np.split(labels, range(256, n_perm, 256)))
-        ]
-    )
-    observed, null = float(aucs[0]), aucs[1:]
+
+    observed = _auc(codes)
+    null = np.empty(n_perm, dtype=float)
+    for i in range(n_perm):
+        shuffled = (
+            rng.permutation(codes)
+            if strata is None
+            else permute_labels_within_strata(codes, strata, random_state=rng)
+        )
+        null[i] = _auc(shuffled)
     _check_finite(observed, null, "the contrast")
     if np.ptp(null) == 0:
         raise ValueError(
@@ -648,7 +649,7 @@ def permutation_familywise_separation_auc(
         )
         for group_a, group_b in contrasts
     ]
-    permuters = []
+    units = []
     for (name, a, b), row, block in zip(
         coded, strata_per_contrast, blocks or [None] * len(coded), strict=True
     ):
@@ -657,10 +658,10 @@ def permutation_familywise_separation_auc(
         if block is not None:  # a block holds one group, maybe several conditions
             in_groups = [np.isin(codes, a), np.isin(codes, b)]
             labels = np.select(in_groups, [a[0], b[0]], default=-1)
-        permuters.append(_label_permuter(labels, row, block)[0])
+        units.append((labels, row, block))
     masks = {key: window_mask(member.times, window) for key, member in members}
 
-    def _family(labels: np.ndarray) -> np.ndarray:
+    def _family(labels: list[np.ndarray]) -> np.ndarray:
         """AUCs (draws, results, contrasts) of labels (contrasts, draws, trials)."""
         aucs = [
             [
@@ -671,15 +672,21 @@ def permutation_familywise_separation_auc(
         ]
         return np.moveaxis(np.array(aucs), -1, 0)
 
-    def _draw(n_draws: int) -> np.ndarray:
-        drawn = permuters[:1] if shared else permuters
-        labels = [[permute(rng) for permute in drawn] for _ in range(n_draws)]
-        shape = (len(coded), n_draws, len(codes))
-        return np.broadcast_to(np.swapaxes(labels, 0, 1), shape)
+    def _draw(n_draws: int) -> list[np.ndarray]:
+        drawn = [
+            permute_labels_within_strata(
+                labels, row, blocks=block, random_state=rng, n_permutations=n_draws
+            )
+            for labels, row, block in (units[:1] if shared else units)
+        ]
+        return drawn * len(coded) if shared else drawn
 
-    observed = _family(np.broadcast_to(codes, (len(coded), 1, len(codes))))[0]
+    observed = _family([codes[None]] * len(coded))[0]
     batches = [min(256, n_perm - start) for start in range(0, n_perm, 256)]
     null_aucs = np.concatenate([_family(_draw(n_draws)) for n_draws in batches])
+    # rounding must not hide a draw that gives the observed split again
+    ties = np.isclose(null_aucs, observed, rtol=1e-12, atol=0)
+    null_aucs = np.where(ties, observed, null_aucs)
     for m, (key, _) in enumerate(members):
         for c, (name, _, _) in enumerate(coded):
             _check_finite(observed[m, c], null_aucs[:, m, c], f"{key!r}, {name!r}")

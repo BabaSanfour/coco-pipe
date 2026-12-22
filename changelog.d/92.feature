@@ -1,1 +1,1 @@
-`permutation_familywise_separation_auc` computes `method="centroid"` for many permutations at once and accepts `blocks` (one entry per contrast) to permute whole blocks inside each stratum. `permute_labels_within_strata` adds `n_permutations` to draw several permutations at once.
+`permutation_familywise_separation_auc` accepts `blocks` (one entry per contrast) to permute whole blocks inside each stratum and computes `method="centroid"` for many permutations at once. `permute_labels_within_strata` accepts `n_permutations` to draw several permutations.

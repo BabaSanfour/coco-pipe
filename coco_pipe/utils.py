@@ -549,21 +549,19 @@ def permute_labels_within_strata(
     random_state : int or numpy.random.Generator, optional
         Seed or generator for the draw.
     n_permutations : int, optional
-        Number of permutations to draw reusing the stratum layout once.
-        When ``None`` (default), returns shape ``(n_samples,)``; when an
-        integer ``>= 1``, returns shape ``(n_permutations, n_samples)``.
+        Number of permutations to draw. ``None`` draws one.
 
     Returns
     -------
     y_perm : np.ndarray
-        The permuted labels, aligned with *y* (1-D, or 2-D with leading axis
-        ``n_permutations`` when ``n_permutations`` is given).
+        The permuted labels, aligned with *y*, of shape ``(n_samples,)``, or
+        ``(n_permutations, n_samples)`` when *n_permutations* is given.
 
     Raises
     ------
     ValueError
-        If a block holds more than one label, no stratum holds two
-        exchangeable units with different labels, or ``n_permutations < 1``.
+        If a block holds more than one label, or no stratum holds two
+        exchangeable units with different labels.
 
     Examples
     --------
@@ -572,27 +570,15 @@ def permute_labels_within_strata(
     >>> subjects = ["S1", "S1", "S1", "S2", "S2", "S2"]
     >>> y_perm = permute_labels_within_strata(y, subjects, random_state=0)
     """
-    y_arr = np.asarray(y)
     draw, _ = _label_permuter(
-        y_arr,
+        np.asarray(y),
         np.asarray(strata),
         None if blocks is None else np.asarray(blocks),
     )
     rng = np.random.default_rng(random_state)
     if n_permutations is None:
         return draw(rng)
-    if (
-        isinstance(n_permutations, bool)
-        or not isinstance(n_permutations, int | np.integer)
-        or n_permutations < 1
-    ):
-        raise ValueError(
-            f"`n_permutations` must be an integer >= 1; got {n_permutations!r}."
-        )
-    out = np.empty((int(n_permutations), y_arr.size), dtype=y_arr.dtype)
-    for i in range(int(n_permutations)):
-        out[i] = draw(rng)
-    return out
+    return np.stack([draw(rng) for _ in range(n_permutations)])
 
 
 def _sample_variance_and_participation_ratio(

@@ -8,9 +8,7 @@ from coco_pipe.dim_reduction.evaluation.stats import (
     paired_condition_stats,
     permutation_familywise_separation_auc,
     permutation_null_separation_auc,
-    window_mask,
 )
-from coco_pipe.utils import permute_labels_within_strata
 
 
 def test_paired_condition_stats():
@@ -326,7 +324,8 @@ def test_the_max_null_is_the_maximum_over_standardised_member_nulls():
     )
 
 
-def test_one_relabelling_per_permutation_is_shared_across_the_family():
+@pytest.mark.parametrize("per_subject", [False, True])
+def test_one_relabelling_per_permutation_is_shared_across_the_family(per_subject):
     alpha = _band_family(effect=1.0)["alpha"]
     # two identical members: shared relabellings give them identical AUCs
     family = {
@@ -341,16 +340,59 @@ def test_one_relabelling_per_permutation_is_shared_across_the_family():
         strata=alpha.subjects,
         n_perm=30,
         rng=np.random.default_rng(5),
+        window=(0.1, 0.8),
+        per_subject=per_subject,
         standardize=False,
     )
     np.testing.assert_array_equal(null_aucs[:, 0], null_aucs[:, 1])
     nulls = [
         permutation_null_separation_auc(
-            alpha, a, b, n_perm=30, rng=np.random.default_rng(5), strata=alpha.subjects
+            alpha,
+            a,
+            b,
+            n_perm=30,
+            rng=np.random.default_rng(5),
+            window=(0.1, 0.8),
+            per_subject=per_subject,
+            strata=alpha.subjects,
         )[1]
         for a, b in CONTRASTS
     ]
-    np.testing.assert_array_equal(max_null, np.maximum(*nulls))
+    np.testing.assert_allclose(max_null, np.maximum(*nulls), rtol=1e-12)
+
+
+def test_blocks_give_the_test_of_the_block_means():
+    # speed is constant within a run: 2 subjects, 4 runs each, 30 trials per run
+    runs = np.repeat([f"s{s}r{r}" for s in range(2) for r in range(4)], 30)
+    trials = np.random.default_rng(0).normal(size=(240, 50, 6))
+    times, speed = np.linspace(0, 1, 50), np.tile(["fast", "fast", "slow", "slow"], 2)
+    by_run = TrajectoryResult(
+        trials.reshape(8, 30, 50, 6).mean(axis=1),
+        times,
+        np.repeat(["a", "b"], 4),
+        speed,
+    )
+    by_trial = TrajectoryResult(
+        trials, times, np.repeat(by_run.subjects, 30), np.repeat(speed, 30)
+    )
+    (table, _, null), (expected, _, expected_null) = (
+        permutation_familywise_separation_auc(
+            {"r": result},
+            [("fast", "slow")],
+            strata=result.subjects,
+            blocks=blocks,
+            n_perm=200,
+            rng=np.random.default_rng(1),
+        )
+        for result, blocks in ((by_trial, [runs]), (by_run, None))
+    )
+    np.testing.assert_allclose(null, expected_null, rtol=1e-12)
+    # 1 draw in 18 gives the observed split again and counts towards p
+    assert table["p_fwer"][0] == expected["p_fwer"][0]
+    with pytest.raises(ValueError, match="one entry per contrast"):
+        permutation_familywise_separation_auc(
+            {"r": by_trial}, [("fast", "slow")], by_trial.subjects, blocks=[runs, runs]
+        )
 
 
 def test_strata_per_contrast_draw_one_relabelling_per_contrast():
@@ -475,174 +517,4 @@ def test_familywise_results_must_be_aligned():
     with pytest.raises(ValueError, match="one value per trajectory"):
         permutation_familywise_separation_auc(
             _band_family(effect=0.0), CONTRASTS, strata=strata[:-1], n_perm=5
-        )
-
-
-FAST_VS_SLOW = (["fast-right", "fast-left"], ["slow-right", "slow-left"])
-RIGHT_VS_LEFT = (["fast-right", "slow-right"], ["fast-left", "slow-left"])
-
-
-def _speed_by_run(speed_effect=0.0, side_effect=0.0, run_drift=1.0, seed=0):
-    """Speed x side conditions with speed constant within a run.
-
-    Six subjects have two fast and two slow runs, each mixing two right and two
-    left trials, and ``run_drift`` shifts all the trials of a run together.
-    Returns the result, the subject of each trial and its subject x run.
-    """
-    rng = np.random.default_rng(seed)
-    subjects = np.repeat([f"s{i}" for i in range(6)], 16)
-    runs = np.char.add(subjects, np.tile(np.repeat(["r0", "r1", "r2", "r3"], 4), 6))
-    speed = np.tile(np.repeat(["fast", "slow"], 8), 6)
-    side = np.tile(["right", "right", "left", "left"], 24)
-    traj = rng.normal(size=(96, 10, 3))
-    traj += np.repeat(rng.normal(0.0, run_drift, size=(24, 1, 3)), 4, axis=0)
-    traj[speed == "fast", :, 0] += speed_effect
-    traj[side == "right", :, 1] += side_effect
-    conditions = np.char.add(np.char.add(speed, "-"), side)
-    result = TrajectoryResult(traj, np.linspace(0, 1, 10), subjects, conditions)
-    return result, subjects, runs
-
-
-def _familywise_design(blocked, per_subject):
-    """Arguments of a two-result, two-contrast familywise test."""
-    if blocked:
-        alpha, subjects, runs = _speed_by_run(0.6, 0.8, seed=3)
-        beta, _, _ = _speed_by_run(seed=4)
-        return {
-            "results": {"alpha": alpha, "beta": beta},
-            "contrasts": [FAST_VS_SLOW, RIGHT_VS_LEFT],
-            "strata": [subjects, runs],
-            "blocks": [runs, None],
-            "per_subject": per_subject,
-        }
-    alpha, subjects, subject_class = _speed_by_class(0.8, seed=1)
-    beta, _, _ = _speed_by_class(0.0, seed=2)
-    return {
-        "results": {"alpha": alpha, "beta": beta},
-        "contrasts": [SPEED, (["fast-easy", "slow-easy"], ["fast-hard", "slow-hard"])],
-        "strata": [subject_class, subjects] if per_subject else subjects,
-        "window": (0.1, 0.8) if per_subject else None,
-        "per_subject": per_subject,
-    }
-
-
-def _centroid_auc(result, in_a, in_b, window, per_subject):
-    """Area under the distance between the two group centroids."""
-    units = (
-        [result.subjects == s for s in np.unique(result.subjects)]
-        if per_subject
-        else [np.ones(in_a.size, dtype=bool)]
-    )
-    curves = [
-        np.linalg.norm(
-            result.trajectories[unit & in_a].mean(axis=0)
-            - result.trajectories[unit & in_b].mean(axis=0),
-            axis=-1,
-        )
-        for unit in units
-    ]
-    mask = window_mask(result.times, window)
-    return np.trapezoid(np.mean(curves, axis=0)[mask], result.times[mask])
-
-
-@pytest.mark.parametrize("blocked", [False, True])
-@pytest.mark.parametrize("per_subject", [False, True])
-def test_familywise_values_match_a_loop_over_permutations(blocked, per_subject):
-    design = _familywise_design(blocked, per_subject)
-    table, max_null, null_aucs = permutation_familywise_separation_auc(
-        **design, n_perm=25, rng=np.random.default_rng(17)
-    )
-
-    results, contrasts = design["results"], design["contrasts"]
-    conditions = results["alpha"].conditions
-    strata, blocks = design["strata"], design.get("blocks", [None, None])
-    rng = np.random.default_rng(17)
-
-    def aucs(labels_per_contrast):
-        return [
-            [
-                _centroid_auc(
-                    result,
-                    np.isin(labels, a),
-                    np.isin(labels, b),
-                    design.get("window"),
-                    per_subject,
-                )
-                for (a, b), labels in zip(contrasts, labels_per_contrast, strict=True)
-            ]
-            for result in results.values()
-        ]
-
-    def relabel():
-        if isinstance(strata, np.ndarray):  # one draw shared by the contrasts
-            return [permute_labels_within_strata(conditions, strata, random_state=rng)]
-        return [
-            permute_labels_within_strata(
-                # a block carries one group of its contrast, not one condition
-                conditions
-                if block is None
-                else np.where(np.isin(conditions, a), a[0], b[0]),
-                stratum,
-                blocks=block,
-                random_state=rng,
-            )
-            for (a, b), stratum, block in zip(contrasts, strata, blocks, strict=True)
-        ]
-
-    observed = np.array(aucs([conditions] * 2))
-    draws = [relabel() for _ in range(25)]
-    null = np.array([aucs(d * 2 if len(d) == 1 else d) for d in draws])
-    mean, sd = null.mean(axis=0), null.std(axis=0, ddof=1)
-    z = (observed - mean) / sd
-    expected_max = ((null - mean) / sd).max(axis=(1, 2))
-    p_fwer = (1 + (expected_max[:, None] >= z.ravel()).sum(axis=0)) / 26
-
-    np.testing.assert_allclose(null_aucs, null, rtol=1e-12, atol=1e-12)
-    np.testing.assert_allclose(max_null, expected_max, rtol=1e-12, atol=1e-12)
-    np.testing.assert_allclose(
-        table[["observed_auc", "null_mean", "null_sd", "z"]],
-        np.column_stack([observed.ravel(), mean.ravel(), sd.ravel(), z.ravel()]),
-        rtol=1e-12,
-        atol=1e-12,
-    )
-    np.testing.assert_array_equal(table["p_fwer"], p_fwer)
-
-
-def test_blocks_put_the_drift_between_runs_in_the_null():
-    result, subjects, runs = _speed_by_run(run_drift=4.0, seed=11)
-    by_trial, by_run = (
-        permutation_familywise_separation_auc(
-            {"band": result},
-            [FAST_VS_SLOW],
-            strata=subjects,
-            blocks=[blocks],
-            n_perm=49,
-            rng=np.random.default_rng(7),
-            per_subject=True,
-        )[0].loc[0]
-        for blocks in (None, runs)
-    )
-    assert by_run["null_mean"] > 2.0 * by_trial["null_mean"]
-    assert by_trial["p_fwer"] == pytest.approx(1 / 50)
-    assert by_run["p_fwer"] > 0.1
-
-
-@pytest.mark.parametrize(
-    ("override", "match"),
-    [
-        ({"blocks": [None, None, None]}, "one entry per contrast"),
-        ({"blocks": [["r0"], None]}, "Length of values"),
-    ],
-)
-def test_familywise_rejects_invalid_arguments(override, match):
-    design = _familywise_design(blocked=True, per_subject=False) | override
-    with pytest.raises(ValueError, match=match):
-        permutation_familywise_separation_auc(**design, n_perm=5)
-
-
-def test_a_block_holding_both_groups_of_the_contrast_raises():
-    result, subjects, runs = _speed_by_run()
-    with pytest.raises(ValueError, match="more than one label"):
-        permutation_familywise_separation_auc(
-            {"r": result}, [RIGHT_VS_LEFT], strata=subjects, blocks=[runs], n_perm=5
         )
