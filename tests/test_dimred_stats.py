@@ -608,26 +608,6 @@ def test_familywise_values_match_a_loop_over_permutations(blocked, per_subject):
     np.testing.assert_array_equal(table["p_fwer"], p_fwer)
 
 
-@pytest.mark.parametrize("method", ["centroid", "within_between_ratio"])
-@pytest.mark.parametrize("blocked", [False, True])
-@pytest.mark.parametrize("per_subject", [False, True])
-def test_familywise_results_do_not_depend_on_n_jobs(method, blocked, per_subject):
-    design = _familywise_design(blocked, per_subject)
-    (table, *nulls), (table_2, *nulls_2) = (
-        permutation_familywise_separation_auc(
-            **design,
-            n_perm=10,
-            rng=np.random.default_rng(3),
-            method=method,
-            n_jobs=n_jobs,
-        )
-        for n_jobs in (1, 2)
-    )
-    pd.testing.assert_frame_equal(table_2, table, check_exact=True)
-    np.testing.assert_array_equal(nulls_2[0], nulls[0])
-    np.testing.assert_array_equal(nulls_2[1], nulls[1])
-
-
 def test_blocks_put_the_drift_between_runs_in_the_null():
     result, subjects, runs = _speed_by_run(run_drift=4.0, seed=11)
     by_trial, by_run = (
@@ -635,7 +615,7 @@ def test_blocks_put_the_drift_between_runs_in_the_null():
             {"band": result},
             [FAST_VS_SLOW],
             strata=subjects,
-            blocks=blocks,
+            blocks=[blocks],
             n_perm=49,
             rng=np.random.default_rng(7),
             per_subject=True,
@@ -650,9 +630,8 @@ def test_blocks_put_the_drift_between_runs_in_the_null():
 @pytest.mark.parametrize(
     ("override", "match"),
     [
-        ({"blocks": [None, None, None]}, "one row per contrast"),
-        ({"blocks": [["r0"], None]}, "one value per trajectory"),
-        ({"n_jobs": 0}, "n_jobs"),
+        ({"blocks": [None, None, None]}, "one entry per contrast"),
+        ({"blocks": [["r0"], None]}, "Length of values"),
     ],
 )
 def test_familywise_rejects_invalid_arguments(override, match):
@@ -665,5 +644,5 @@ def test_a_block_holding_both_groups_of_the_contrast_raises():
     result, subjects, runs = _speed_by_run()
     with pytest.raises(ValueError, match="more than one label"):
         permutation_familywise_separation_auc(
-            {"r": result}, [RIGHT_VS_LEFT], strata=subjects, blocks=runs, n_perm=5
+            {"r": result}, [RIGHT_VS_LEFT], strata=subjects, blocks=[runs], n_perm=5
         )

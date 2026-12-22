@@ -51,7 +51,6 @@ dependencies = [
   "requests",
   "openpyxl",
   "joblib",
-  "threadpoolctl>=3.5.0",
   "plotly",
   # Report text is markdown; without this package the report silently falls
   # back to escaped plain text (literal ** and backticks).

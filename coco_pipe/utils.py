@@ -66,7 +66,6 @@ __all__ = [
     "get_package_version",
     "get_package_version_with_commit",
     "import_optional_dependency",
-    "label_permuter",
     "permute_labels_within_strata",
     "resolve_n_jobs",
     "run_task_batch",
@@ -437,7 +436,7 @@ def run_task_batch(
     )
 
 
-def label_permuter(
+def _label_permuter(
     y: np.ndarray,
     strata: np.ndarray,
     blocks: np.ndarray | None = None,
@@ -449,34 +448,8 @@ def label_permuter(
     a block is one value of *blocks* within one stratum; it must carry a single
     label, and the block labels of each stratum are shuffled among its blocks.
 
-    Parameters
-    ----------
-    y : np.ndarray of shape (n_samples,)
-        Labels to permute.
-    strata : np.ndarray of shape (n_samples,)
-        One stratum per sample.
-    blocks : np.ndarray of shape (n_samples,), optional
-        One block per sample.
-
-    Returns
-    -------
-    draw : callable
-        Takes a :class:`numpy.random.Generator` and returns one permutation of
-        *y*.
-    exchange_ids : np.ndarray of shape (n_samples,)
-        Exchangeable unit of every sample: its position without blocks, its
-        block id with them.
-
-    Raises
-    ------
-    ValueError
-        If a sample has no stratum or no block, a block holds more than one
-        label, or no stratum holds two exchangeable units with different
-        labels.
-
-    See Also
-    --------
-    permute_labels_within_strata : Draw the permuted labels directly.
+    Returns the draw, a callable taking a generator, and the exchangeable unit
+    of every sample: its position without blocks, its block id with them.
     """
     y = np.asarray(y)
     strata = np.asarray(strata)
@@ -600,7 +573,7 @@ def permute_labels_within_strata(
     >>> y_perm = permute_labels_within_strata(y, subjects, random_state=0)
     """
     y_arr = np.asarray(y)
-    draw, _ = label_permuter(
+    draw, _ = _label_permuter(
         y_arr,
         np.asarray(strata),
         None if blocks is None else np.asarray(blocks),

@@ -331,9 +331,7 @@ trials, ``permutation_familywise_separation_auc`` corrects for the family.
 - The trajectories are used as given; the reducer is not refit.
 - ``blocks`` names the block of each trial, such as its run. Whole blocks then
   swap labels inside each stratum, for a factor that is constant within a
-  block. Pass one array for every contrast, or one entry per contrast, where
-  ``None`` shuffles single trials.
-- ``n_jobs`` sets the number of threads; the results do not depend on it.
+  block. Pass one entry per contrast; ``None`` shuffles single trials.
 
 .. code-block:: python
 
