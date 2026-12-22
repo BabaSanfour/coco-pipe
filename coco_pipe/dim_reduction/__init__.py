@@ -58,7 +58,9 @@ from .evaluation.metrics import (
 )
 from .evaluation.stats import (
     grouped_condition_stats,
+    leave_one_out_lag,
     paired_condition_stats,
+    permutation_covariate_cluster_table,
     window_mask,
 )
 from .evaluation.velocity import compute_velocity_fields
@@ -157,6 +159,7 @@ __all__ = [
     "grouped_condition_stats",
     "interpret_features",
     "lcmc",
+    "leave_one_out_lag",
     "leave_one_out_stability",
     "load_fit_artifact",
     "load_fit_runs",
@@ -165,6 +168,7 @@ __all__ = [
     "occurrence_aligned_positions",
     "paired_condition_stats",
     "parse_eval_specs",
+    "permutation_covariate_cluster_table",
     "prepare_eval_inputs",
     "project_basis",
     "projected_explained_variance",

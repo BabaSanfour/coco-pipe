@@ -1,11 +1,15 @@
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.sparse import csr_array
+from scipy.stats import t
 
 from coco_pipe.dim_reduction.evaluation.result import TrajectoryResult
 from coco_pipe.dim_reduction.evaluation.stats import (
     grouped_condition_stats,
+    leave_one_out_lag,
     paired_condition_stats,
+    permutation_covariate_cluster_table,
     permutation_familywise_separation_auc,
     permutation_null_separation_auc,
     window_mask,
@@ -667,3 +671,142 @@ def test_a_block_holding_both_groups_of_the_contrast_raises():
         permutation_familywise_separation_auc(
             {"r": result}, [RIGHT_VS_LEFT], strata=subjects, blocks=runs, n_perm=5
         )
+
+
+LAG_TIMES = np.round(np.arange(-1.2, 0.801, 0.01), 6)
+LAG_SEARCH = {"window": (-0.8, 0.4), "max_lag_s": 0.25}
+
+
+def _bumps(shifts):
+    """One Gaussian bump per subject, centred on its shift in seconds."""
+    return np.exp(-(((LAG_TIMES - np.asarray(shifts)[:, None]) / 0.12) ** 2))
+
+
+def test_leave_one_out_lag_recovers_each_subjects_shift():
+    shifts = np.r_[-0.08, -0.04, 0.0, 0.04, 0.08, np.zeros(15)]
+    curves = np.stack([_bumps(shifts), _bumps(shifts[::-1])], axis=-1)
+    out = leave_one_out_lag(curves, LAG_TIMES, **LAG_SEARCH)
+    expected = np.column_stack([shifts, shifts[::-1]])
+    np.testing.assert_allclose(out["lags"], expected, atol=1e-9)
+    assert out["valid"].all()
+    assert not out["at_edge"].any()
+    assert not out["tied"].any()
+
+
+def test_a_shift_beyond_max_lag_is_at_edge_and_not_valid():
+    shifts = np.r_[0.35, np.zeros(19)]
+    out = leave_one_out_lag(_bumps(shifts)[..., None], LAG_TIMES, **LAG_SEARCH)
+    assert out["lags"][0, 0] == pytest.approx(0.25)
+    np.testing.assert_array_equal(out["at_edge"][:, 0], shifts > 0)
+    np.testing.assert_array_equal(out["valid"][:, 0], shifts == 0)
+
+
+def test_a_periodic_curve_has_tied_lags_and_is_not_valid():
+    curve = np.cos(2.0 * np.pi * LAG_TIMES / 0.20)
+    curves = np.repeat(curve[None, :, None], 4, axis=0)
+    out = leave_one_out_lag(curves, LAG_TIMES, **LAG_SEARCH)
+    assert out["tied"].all()
+    assert not out["valid"].any()
+
+
+@pytest.mark.parametrize(
+    ("override", "match"),
+    [
+        ({"curves": np.zeros((3, 201))}, "must be 3D"),
+        ({"curves": np.zeros((1, 201, 1))}, "at least 2 subjects"),
+        ({"times": LAG_TIMES[:-1]}, "matching `curves` axis 1"),
+        ({"times": LAG_TIMES[::-1]}, "strictly increasing"),
+        ({"max_lag_s": 0.0}, "must be positive"),
+        ({"max_lag_s": 0.001}, "at least one time step"),
+        ({"window": (0.0, 0.01)}, "at least 3 time samples"),
+        ({"window": (-1.1, 0.4)}, "falls outside `times`"),
+    ],
+)
+def test_leave_one_out_lag_rejects_invalid_arguments(override, match):
+    arguments = {"curves": np.zeros((3, 201, 1)), "times": LAG_TIMES, **LAG_SEARCH}
+    with pytest.raises(ValueError, match=match):
+        leave_one_out_lag(**arguments | override)
+
+
+def _two_slopes():
+    """Four regions in a chain: slope -1 in ``r0`` and ``r1``, 0 in the others.
+
+    The residual is orthogonal to the intercept and to the covariate, so the
+    fitted slopes are exact. Returns the test's arguments and the absolute t of
+    a region whose slope differs by 1 from the null slope.
+    """
+    x = np.linspace(0.35, 0.55, 16)
+    x0 = x - x.mean()
+    residual = np.cos(np.arange(16) * 1.7)
+    residual -= residual.mean()
+    residual -= (residual @ x0) / (x0 @ x0) * x0
+    residual *= 0.01 / np.linalg.norm(residual)
+    arguments = {
+        "y": np.outer(x, [-1.0, -1.0, 0.0, 0.0]) + residual[:, None],
+        "x": x,
+        "adjacency": csr_array(np.eye(4, k=1) + np.eye(4, k=-1)),
+        "space_labels": ["r0", "r1", "r2", "r3"],
+        "n_permutations": 200,
+        "random_state": 3,
+    }
+    return arguments, np.sqrt(14 * (x0 @ x0)) / 0.01
+
+
+@pytest.mark.parametrize(
+    ("null_slope", "regions", "mean_slope", "sign"),
+    [(0.0, "r0;r1", -1.0, -1), (-1.0, "r2;r3", 0.0, 1)],
+)
+def test_covariate_clusters_hold_the_regions_off_the_null_slope(
+    null_slope, regions, mean_slope, sign
+):
+    arguments, t_region = _two_slopes()
+    table = permutation_covariate_cluster_table(**arguments, null_slope=null_slope)
+    (row,) = table.to_dict("records")
+    assert row["cluster_idx"] == 1
+    assert row["n_regions"] == 2
+    assert row["regions"] == regions
+    assert row["mean_slope"] == pytest.approx(mean_slope, abs=1e-9)
+    assert row["cluster_mass"] == pytest.approx(sign * 2 * t_region, abs=1e-9)
+    assert row["p_cluster"] == pytest.approx(1 / 201, abs=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("valid_mask", "forming_t"),
+    [
+        pytest.param([False, False, True, True], t.ppf(0.975, 14), id="no cluster"),
+        pytest.param([False] * 4, np.nan, id="no region to test"),
+    ],
+)
+def test_covariate_table_without_a_cluster_has_one_empty_row(valid_mask, forming_t):
+    arguments, _ = _two_slopes()
+    table = permutation_covariate_cluster_table(**arguments, valid_mask=valid_mask)
+    expected = pd.DataFrame(
+        {
+            "n_subjects": [16],
+            "cluster_forming_p": [0.05],
+            "cluster_forming_t": [forming_t],
+            "cluster_idx": [0],
+            "n_regions": [0],
+            "peak_region": [""],
+            "regions": [""],
+            "mean_slope": [np.nan],
+            "cluster_mass": [np.nan],
+            "p_cluster": [np.nan],
+        }
+    )
+    pd.testing.assert_frame_equal(table, expected)
+
+
+@pytest.mark.parametrize(
+    ("override", "match"),
+    [
+        ({"x": np.zeros(15)}, "axis 0 matching 1D `x`"),
+        ({"adjacency": np.eye(3)}, "`adjacency` shape"),
+        ({"space_labels": ["r0"]}, "`space_labels` length"),
+        ({"valid_mask": [True]}, "`valid_mask` length"),
+    ],
+)
+def test_covariate_table_rejects_mismatched_shapes(override, match):
+    arguments, _ = _two_slopes()
+    with pytest.raises(ValueError, match=match):
+        permutation_covariate_cluster_table(**arguments | override)

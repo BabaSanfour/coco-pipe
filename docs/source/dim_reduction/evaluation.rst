@@ -560,3 +560,39 @@ of shape ``(..., n_features)``, a loading matrix ``components`` of shape
    scores = project_basis(X_new, components, mean)         # (..., k)
    ratios = projected_explained_variance(X_new, components, mean)
    total_ratio = ratios.sum()   # total variance fraction captured by the basis
+
+---
+
+11. Between-Subject Timing and Slopes (``leave_one_out_lag``, ``permutation_covariate_cluster_table``)
+------------------------------------------------------------------------------------------------------
+
+Both functions are re-exported from :mod:`coco_pipe.dim_reduction` and
+:mod:`coco_pipe.dim_reduction.evaluation`.
+
+- :func:`~coco_pipe.dim_reduction.evaluation.stats.leave_one_out_lag` compares
+  the timing of each subject's curve with the mean curve of the other subjects.
+  It returns the lag with the largest Pearson correlation inside ``window``,
+  positive when the subject is later, and flags peaks at the largest lag tried
+  (``at_edge``) or shared by several lags (``tied``).
+- :func:`~coco_pipe.dim_reduction.evaluation.stats.permutation_covariate_cluster_table`
+  tests, at every spatial target, the between-subject OLS slope of ``y`` on a
+  covariate ``x`` against ``null_slope``. Clusters of adjacent targets are
+  compared with the largest cluster mass under permutations of ``x`` across
+  subjects.
+
+.. code-block:: python
+
+   from coco_pipe.dim_reduction import (
+       leave_one_out_lag,
+       permutation_covariate_cluster_table,
+   )
+
+   # curves: (n_subjects, n_times, n_targets)
+   timing = leave_one_out_lag(curves, times_s, window=(-0.8, 0.4), max_lag_s=0.25)
+   lags = timing["lags"]            # (n_subjects, n_targets), in seconds
+   usable = timing["valid"]
+
+   # y: (n_subjects, n_regions), x: (n_subjects,)
+   clusters = permutation_covariate_cluster_table(
+       y, x, adjacency=region_adjacency, space_labels=region_names, null_slope=-1.0
+   )

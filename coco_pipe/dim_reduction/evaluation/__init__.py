@@ -39,7 +39,9 @@ from .metrics import (
 from .result import EmbeddingQualityResult, TrajectoryResult, VelocityResult
 from .stats import (
     grouped_condition_stats,
+    leave_one_out_lag,
     paired_condition_stats,
+    permutation_covariate_cluster_table,
     permutation_familywise_separation_auc,
     permutation_null_separation_auc,
     window_mask,
@@ -58,9 +60,11 @@ __all__ = [
     "continuity",
     "grouped_condition_stats",
     "lcmc",
+    "leave_one_out_lag",
     "leave_one_out_stability",
     "moving_average",
     "paired_condition_stats",
+    "permutation_covariate_cluster_table",
     "permutation_familywise_separation_auc",
     "permutation_null_separation_auc",
     "project_basis",

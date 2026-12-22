@@ -11,6 +11,10 @@ permutation_null_separation_auc
     Label-permutation test of the separation AUC of one contrast.
 permutation_familywise_separation_auc
     Max-statistic permutation test over several results and contrasts.
+leave_one_out_lag
+    Leave-one-subject-out cross-correlation lag and peak diagnostics.
+permutation_covariate_cluster_table
+    Spatial cluster permutation test for between-subject OLS slopes on a covariate.
 window_mask
     Boolean mask selecting time points inside an inclusive window.
 """
@@ -23,6 +27,7 @@ if TYPE_CHECKING:
     from .result import TrajectoryResult
 
 from collections.abc import Hashable, Mapping, Sequence
+from dataclasses import dataclass
 from functools import partial
 from itertools import combinations
 from typing import Any
@@ -30,7 +35,9 @@ from typing import Any
 import joblib
 import numpy as np
 import pandas as pd
-from scipy.stats import false_discovery_control, ttest_rel
+from scipy import sparse
+from scipy.sparse.csgraph import connected_components
+from scipy.stats import false_discovery_control, t, ttest_rel
 from threadpoolctl import threadpool_limits
 
 from coco_pipe.utils import (
@@ -43,7 +50,9 @@ from .geometry import trajectory_separation
 
 __all__ = [
     "grouped_condition_stats",
+    "leave_one_out_lag",
     "paired_condition_stats",
+    "permutation_covariate_cluster_table",
     "permutation_familywise_separation_auc",
     "permutation_null_separation_auc",
     "window_mask",
@@ -1047,3 +1056,380 @@ def _contrast_name(group_a: Any, group_b: Any) -> str:
         return "+".join(str(label) for label in np.atleast_1d(np.asarray(group)))
 
     return f"{_join(group_a)}_vs_{_join(group_b)}"
+
+
+_LAG_TIE_TOL = 1e-12
+_COVARIATE_PERM_BATCH_SIZE = 512
+
+
+def _unit_norm_rows(arr: np.ndarray) -> np.ndarray:
+    """Zero-mean, unit-norm rows along axis 1; non-finite or flat slices stay NaN."""
+    finite = np.all(np.isfinite(arr), axis=1, keepdims=True)
+    safe = np.where(finite, arr, 0.0)
+    centered = safe - np.mean(safe, axis=1, keepdims=True)
+    norm = np.linalg.norm(centered, axis=1, keepdims=True)
+    ok = finite & (norm > 0.0)
+    return np.where(ok, centered / np.where(ok, norm, 1.0), np.nan)
+
+
+def leave_one_out_lag(
+    curves: np.ndarray,
+    times: np.ndarray,
+    *,
+    window: tuple[float, float],
+    max_lag_s: float,
+) -> dict[str, np.ndarray]:
+    """Leave-one-subject-out Pearson cross-correlation lag against the remaining mean.
+
+    Correlates ``y_i(t + lag)`` with ``T_{-i}(t)``, the mean curve of the other
+    subjects, over ``t`` in ``window``, for every lag on the time grid in
+    ``[-max_lag_s, max_lag_s]``. A positive lag means that the subject's curve
+    occurs later than the mean of the others.
+
+    Parameters
+    ----------
+    curves : np.ndarray of shape (n_subjects, n_times, n_targets)
+        One curve per subject and target, such as a component or a region.
+    times : np.ndarray of shape (n_times,)
+        Evenly spaced time coordinates, in seconds.
+    window : tuple of (float, float)
+        Inclusive ``(tmin, tmax)`` of the template. ``times`` must cover it
+        with ``max_lag_s`` added on both sides.
+    max_lag_s : float
+        Largest lag tried in each direction, in seconds.
+
+    Returns
+    -------
+    dict of str to np.ndarray of shape (n_subjects, n_targets)
+        ``lags``: lag of the largest correlation, in seconds (the first one
+        when tied). ``peak_correlation``: that correlation. ``at_edge``: the
+        largest correlation is at ``-max_lag_s`` or ``max_lag_s``. ``tied``:
+        several lags share it. ``valid``: it is finite, not at an edge and not
+        tied. Lag and correlation are NaN when no lag has a finite correlation.
+
+    Raises
+    ------
+    ValueError
+        If ``curves`` is not 3D or holds fewer than 2 subjects, ``times`` does
+        not match it or does not increase, ``max_lag_s`` is shorter than one
+        time step, or ``window`` holds fewer than 3 samples or leaves ``times``
+        once extended by ``max_lag_s``.
+    """
+    arr = np.asarray(curves, dtype=float)
+    if arr.ndim != 3:
+        raise ValueError(f"`curves` must be 3D; got shape {arr.shape}.")
+    n_sub, n_times, n_targets = arr.shape
+    if n_sub < 2:
+        raise ValueError(f"`curves` needs at least 2 subjects; got {n_sub}.")
+    t_arr = np.asarray(times, dtype=float)
+    if t_arr.ndim != 1 or t_arr.shape[0] != n_times or n_times < 3:
+        raise ValueError(
+            "`times` must be 1D with length matching `curves` axis 1 (>=3)."
+        )
+    step = float(np.median(np.diff(t_arr)))
+    if not np.isfinite(step) or step <= 0.0:
+        raise ValueError(f"`times` must be strictly increasing; got step {step!r}.")
+    if not np.isfinite(max_lag_s) or max_lag_s <= 0.0:
+        raise ValueError(f"`max_lag_s` must be positive; got {max_lag_s!r}.")
+    max_steps = round(float(max_lag_s) / step)
+    if max_steps < 1:
+        raise ValueError("`max_lag_s` must cover at least one time step.")
+    win_idx = np.flatnonzero(window_mask(t_arr, window, tol=1e-9))
+    if win_idx.size < 3:
+        raise ValueError("`window` must contain at least 3 time samples.")
+    if win_idx[0] - max_steps < 0 or win_idx[-1] + max_steps >= n_times:
+        raise ValueError("`window` expanded by `max_lag_s` falls outside `times`.")
+
+    win_vals = arr[:, win_idx, :]
+    finite_win = np.all(np.isfinite(win_vals), axis=1)
+    safe_win = np.where(finite_win[:, None, :], win_vals, 0.0)
+    loo_count = finite_win.sum(axis=0)[None, :] - finite_win
+    loo_sum = safe_win.sum(axis=0)[None, :, :] - safe_win
+    denom = np.where(loo_count[:, None, :] > 0, loo_count[:, None, :], 1.0)
+    u_tmpl = _unit_norm_rows(
+        np.where(loo_count[:, None, :] > 0, loo_sum / denom, np.nan)
+    )
+    offsets = np.arange(-max_steps, max_steps + 1, dtype=int)
+    lag_grid = np.round(offsets * step, 6)
+    corrs = np.empty((offsets.size, n_sub, n_targets), dtype=float)
+    for k_idx, offset in enumerate(offsets):
+        corrs[k_idx] = np.sum(
+            _unit_norm_rows(arr[:, win_idx + offset, :]) * u_tmpl, axis=1
+        )
+
+    finite_c = np.isfinite(corrs)
+    any_fin = finite_c.any(axis=0)
+    best_r = np.where(
+        any_fin, np.max(np.where(finite_c, corrs, -np.inf), axis=0), np.nan
+    )
+    is_peak = finite_c & (corrs >= best_r[None, :, :] - _LAG_TIE_TOL)
+    tied = is_peak.sum(axis=0) > 1
+    at_edge = any_fin & (is_peak[0] | is_peak[-1])
+    lags = np.where(any_fin, lag_grid[np.argmax(is_peak, axis=0)], np.nan)
+    return {
+        "lags": lags,
+        "peak_correlation": best_r,
+        "valid": any_fin & (~tied) & (~at_edge),
+        "at_edge": at_edge,
+        "tied": tied,
+    }
+
+
+@dataclass(frozen=True)
+class _CovariateClusterState:
+    x0: np.ndarray
+    mask_f: np.ndarray
+    yc: np.ndarray
+    ss_y: np.ndarray
+    n_u: np.ndarray
+    df_u: np.ndarray
+    t_crit: np.ndarray
+    adj: sparse.csr_matrix
+
+
+def _covariate_t_stats(
+    x_mat: np.ndarray, state: _CovariateClusterState
+) -> tuple[np.ndarray, np.ndarray]:
+    """Vectorized OLS slopes and t-statistics for rows of ``x_mat`` against ``yc``."""
+    sum_x = x_mat @ state.mask_f
+    sum_x2 = (x_mat * x_mat) @ state.mask_f
+    n_safe = np.where(state.n_u > 0, state.n_u, 1.0)
+    ss_x = np.maximum(sum_x2 - (sum_x * sum_x) / n_safe, 0.0)
+    s_xy = x_mat @ state.yc
+    denom = ss_x * state.ss_y
+    ok = (state.n_u >= 3) & (denom > 0.0)
+    slope = np.where(ss_x > 0.0, s_xy / np.where(ss_x > 0.0, ss_x, 1.0), np.nan)
+    r2 = np.where(ok, np.clip((s_xy * s_xy) / np.where(ok, denom, 1.0), 0.0, 1.0), 0.0)
+    t_vals = np.where(
+        ok,
+        np.sign(s_xy) * np.sqrt(state.df_u * r2 / np.maximum(1.0 - r2, 1e-15)),
+        0.0,
+    )
+    return slope, t_vals
+
+
+def _signed_spatial_clusters(
+    t_row: np.ndarray,
+    t_crit: np.ndarray,
+    adj: sparse.csr_matrix,
+) -> list[tuple[np.ndarray, float]]:
+    """Sign-separated clusters above ``t_crit``, returning ``(members, mass)``."""
+    found: list[tuple[np.ndarray, float]] = []
+    for mask in (t_row > t_crit, t_row < -t_crit):
+        idx = np.flatnonzero(mask)
+        if idx.size == 0:
+            continue
+        if idx.size == 1:
+            found.append((idx, float(t_row[idx[0]])))
+            continue
+        n_comp, comp_labels = connected_components(adj[idx][:, idx], directed=False)
+        for comp in range(n_comp):
+            members = idx[comp_labels == comp]
+            found.append((members, float(t_row[members].sum())))
+    return found
+
+
+def _covariate_placeholder(
+    n_sub: int, forming_p: float, forming_t: float
+) -> pd.DataFrame:
+    """Single ``cluster_idx=0`` row for covariate spatial cluster tables."""
+    return pd.DataFrame(
+        [
+            {
+                "n_subjects": n_sub,
+                "cluster_forming_p": float(forming_p),
+                "cluster_forming_t": float(forming_t),
+                "cluster_idx": 0,
+                "n_regions": 0,
+                "peak_region": "",
+                "regions": "",
+                "mean_slope": float("nan"),
+                "cluster_mass": float("nan"),
+                "p_cluster": float("nan"),
+            }
+        ]
+    )
+
+
+def _validate_covariate_inputs(
+    y: np.ndarray,
+    x: np.ndarray,
+    adjacency: Any,
+    space_labels: Sequence[str] | None,
+    valid_mask: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray, sparse.csr_matrix, list[str], np.ndarray]:
+    """Validate input shapes for :func:`permutation_covariate_cluster_table`."""
+    y_arr = np.asarray(y, dtype=float)
+    x_arr = np.asarray(x, dtype=float).ravel()
+    if y_arr.ndim != 2 or y_arr.shape[0] != x_arr.shape[0]:
+        raise ValueError("`y` must be 2D with axis 0 matching 1D `x`.")
+    adj = sparse.csr_matrix(adjacency)
+    n_space = y_arr.shape[1]
+    if adj.shape != (n_space, n_space):
+        raise ValueError(
+            f"`adjacency` shape {adj.shape} must match ({n_space}, {n_space})."
+        )
+    labels = (
+        [str(i) for i in range(n_space)]
+        if space_labels is None
+        else [str(s) for s in space_labels]
+    )
+    if len(labels) != n_space:
+        raise ValueError("`space_labels` length must match `y` axis 1.")
+    v_mask = (
+        np.ones(n_space, dtype=bool)
+        if valid_mask is None
+        else np.asarray(valid_mask, dtype=bool)
+    )
+    if v_mask.shape != (n_space,):
+        raise ValueError("`valid_mask` length must match `y` axis 1.")
+    return y_arr, x_arr, adj, labels, v_mask
+
+
+def _permute_covariate_max_mass(
+    state: _CovariateClusterState,
+    n_perm: int,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Null distribution of maximum absolute sign-separated spatial cluster mass."""
+    n_sub = state.x0.size
+    max_null = np.zeros(n_perm, dtype=float)
+    for start in range(0, n_perm, _COVARIATE_PERM_BATCH_SIZE):
+        size = min(_COVARIATE_PERM_BATCH_SIZE, n_perm - start)
+        x_perm = rng.permuted(np.broadcast_to(state.x0, (size, n_sub)), axis=1)
+        _, t_perm = _covariate_t_stats(x_perm, state)
+        hits = (np.abs(t_perm) > state.t_crit[None, :]).any(axis=1)
+        for r_i in np.flatnonzero(hits):
+            cl = _signed_spatial_clusters(t_perm[r_i], state.t_crit, state.adj)
+            if cl:
+                max_null[start + r_i] = max(abs(mass) for _, mass in cl)
+    return max_null
+
+
+def permutation_covariate_cluster_table(
+    y: np.ndarray,
+    x: np.ndarray,
+    *,
+    adjacency: Any,
+    space_labels: Sequence[str] | None = None,
+    null_slope: float = 0.0,
+    valid_mask: np.ndarray | None = None,
+    cluster_forming_p: float = 0.05,
+    n_permutations: int = 10_000,
+    random_state: int | np.random.Generator | None = 0,
+) -> pd.DataFrame:
+    """Spatial cluster permutation test for between-subject OLS slopes on a covariate.
+
+    Removes ``null_slope * x`` from ``y``, regresses the result on ``x`` at every
+    spatial target, and groups adjacent targets whose slope t-statistics exceed
+    the two-sided cluster-forming threshold with the same sign. Each permutation
+    shuffles ``x`` across subjects, one shuffle shared by all targets, and keeps
+    the largest absolute cluster mass (sum of t).
+
+    Parameters
+    ----------
+    y : np.ndarray of shape (n_subjects, n_space)
+        Outcome per subject and spatial target. Non-finite values are left out
+        of their target.
+    x : np.ndarray of shape (n_subjects,)
+        Covariate. Subjects with a non-finite value are left out.
+    adjacency : array-like or sparse matrix of shape (n_space, n_space)
+        Non-zero entries join neighbouring targets.
+    space_labels : sequence of str, optional
+        Names of the spatial targets. Defaults to their positions.
+    null_slope : float, default=0.0
+        Slope under the null hypothesis.
+    valid_mask : np.ndarray of shape (n_space,), optional
+        ``True`` for the targets to test. All by default.
+    cluster_forming_p : float, default=0.05
+        Two-sided p-value of the cluster-forming threshold.
+    n_permutations : int, default=10_000
+        Number of permutations.
+    random_state : int, numpy.random.Generator or None, default=0
+        Seed or generator for the permutations.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per cluster: ``n_subjects``, ``cluster_forming_p``,
+        ``cluster_forming_t`` (median threshold over the tested targets),
+        ``cluster_idx`` (from 1), ``n_regions``, ``peak_region``, ``regions``
+        (labels joined by ``";"``), ``mean_slope`` (of ``y`` on ``x``, before
+        ``null_slope`` is removed), ``cluster_mass`` and ``p_cluster``,
+        ``(1 + #(max_null >= |mass|)) / (n_permutations + 1)``. Without a
+        cluster, a single row has ``cluster_idx`` 0 and NaN statistics; its
+        ``cluster_forming_t`` is also NaN when nothing can be tested (fewer
+        than 3 subjects, constant ``x``, or no target with 3 finite values).
+
+    Raises
+    ------
+    ValueError
+        If ``y`` is not 2D with one row per value of ``x``, or ``adjacency``,
+        ``space_labels`` or ``valid_mask`` does not match its columns.
+    """
+    y_arr, x_arr, adj, labels, v_mask = _validate_covariate_inputs(
+        y, x, adjacency, space_labels, valid_mask
+    )
+    x_ok = np.isfinite(x_arr)
+    x_use = x_arr[x_ok]
+    y_use = y_arr[x_ok]
+    n_sub = int(x_use.size)
+    y_adj = y_use - float(null_slope) * x_use[:, None]
+    finite_y = np.isfinite(y_adj) & v_mask[None, :]
+    n_u = finite_y.sum(axis=0)
+    testable = v_mask & (n_u >= 3)
+    if n_sub < 3 or np.ptp(x_use) == 0.0 or not testable.any():
+        return _covariate_placeholder(n_sub, cluster_forming_p, np.nan)
+
+    df_u = np.where(testable, n_u - 2.0, 1.0)
+    t_crit = np.where(testable, t.ppf(1.0 - cluster_forming_p / 2.0, df_u), np.inf)
+    rep_thresh = float(np.median(t_crit[testable]))
+    mask_f = finite_y.astype(float)
+    y_mean = np.where(
+        testable,
+        np.where(finite_y, y_adj, 0.0).sum(axis=0) / np.where(testable, n_u, 1.0),
+        0.0,
+    )
+    yc = np.where(finite_y, y_adj - y_mean[None, :], 0.0)
+    state = _CovariateClusterState(
+        x0=x_use - x_use.mean(),
+        mask_f=mask_f,
+        yc=yc,
+        ss_y=(yc * yc).sum(axis=0),
+        n_u=n_u,
+        df_u=df_u,
+        t_crit=t_crit,
+        adj=adj,
+    )
+    obs_adj_slope, t_obs = _covariate_t_stats(state.x0[None, :], state)
+    obs_slopes = obs_adj_slope[0] + float(null_slope)
+    t_obs_1d = np.where(testable, t_obs[0], 0.0)
+    observed = _signed_spatial_clusters(t_obs_1d, t_crit, adj)
+    if not observed:
+        return _covariate_placeholder(n_sub, cluster_forming_p, rep_thresh)
+
+    rng = (
+        random_state
+        if isinstance(random_state, np.random.Generator)
+        else np.random.default_rng(random_state)
+    )
+    n_perm = int(n_permutations)
+    max_null = _permute_covariate_max_mass(state, n_perm, rng)
+    rows = [
+        {
+            "n_subjects": n_sub,
+            "cluster_forming_p": float(cluster_forming_p),
+            "cluster_forming_t": rep_thresh,
+            "cluster_idx": cl_idx,
+            "n_regions": int(members.size),
+            "peak_region": labels[
+                int(members[int(np.argmax(np.abs(t_obs_1d[members])))])
+            ],
+            "regions": ";".join(labels[m] for m in members),
+            "mean_slope": float(np.nanmean(obs_slopes[members])),
+            "cluster_mass": float(mass),
+            "p_cluster": float((1 + np.sum(max_null >= abs(mass))) / (n_perm + 1)),
+        }
+        for cl_idx, (members, mass) in enumerate(observed, start=1)
+    ]
+    return pd.DataFrame(rows)
