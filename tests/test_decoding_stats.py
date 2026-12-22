@@ -589,6 +589,14 @@ def test_permuters_reject_degenerate_and_incomplete_strata():
         permute_labels_within_strata(y, ["a"] * 4, blocks=[0, 0, np.nan, 1])
 
 
+def test_n_permutations_stacks_the_successive_draws_of_one_generator():
+    y, strata = np.tile([0, 1, 2], 6), np.repeat(np.arange(6), 3)
+    batch = permute_labels_within_strata(y, strata, random_state=9, n_permutations=6)
+    rng = np.random.default_rng(9)
+    draws = [permute_labels_within_strata(y, strata, random_state=rng) for _ in batch]
+    np.testing.assert_array_equal(batch, draws)
+
+
 def test_within_strata_null_is_centred_on_chance_for_random_features():
     X, y, metadata = _within_subject_data()
     result = _scheme_run(

@@ -324,7 +324,8 @@ def test_the_max_null_is_the_maximum_over_standardised_member_nulls():
     )
 
 
-def test_one_relabelling_per_permutation_is_shared_across_the_family():
+@pytest.mark.parametrize("per_subject", [False, True])
+def test_one_relabelling_per_permutation_is_shared_across_the_family(per_subject):
     alpha = _band_family(effect=1.0)["alpha"]
     # two identical members: shared relabellings give them identical AUCs
     family = {
@@ -339,16 +340,59 @@ def test_one_relabelling_per_permutation_is_shared_across_the_family():
         strata=alpha.subjects,
         n_perm=30,
         rng=np.random.default_rng(5),
+        window=(0.1, 0.8),
+        per_subject=per_subject,
         standardize=False,
     )
     np.testing.assert_array_equal(null_aucs[:, 0], null_aucs[:, 1])
     nulls = [
         permutation_null_separation_auc(
-            alpha, a, b, n_perm=30, rng=np.random.default_rng(5), strata=alpha.subjects
+            alpha,
+            a,
+            b,
+            n_perm=30,
+            rng=np.random.default_rng(5),
+            window=(0.1, 0.8),
+            per_subject=per_subject,
+            strata=alpha.subjects,
         )[1]
         for a, b in CONTRASTS
     ]
-    np.testing.assert_array_equal(max_null, np.maximum(*nulls))
+    np.testing.assert_allclose(max_null, np.maximum(*nulls), rtol=1e-12)
+
+
+def test_blocks_give_the_test_of_the_block_means():
+    # speed is constant within a run: 2 subjects, 4 runs each, 30 trials per run
+    runs = np.repeat([f"s{s}r{r}" for s in range(2) for r in range(4)], 30)
+    trials = np.random.default_rng(0).normal(size=(240, 50, 6))
+    times, speed = np.linspace(0, 1, 50), np.tile(["fast", "fast", "slow", "slow"], 2)
+    by_run = TrajectoryResult(
+        trials.reshape(8, 30, 50, 6).mean(axis=1),
+        times,
+        np.repeat(["a", "b"], 4),
+        speed,
+    )
+    by_trial = TrajectoryResult(
+        trials, times, np.repeat(by_run.subjects, 30), np.repeat(speed, 30)
+    )
+    (table, _, null), (expected, _, expected_null) = (
+        permutation_familywise_separation_auc(
+            {"r": result},
+            [("fast", "slow")],
+            strata=result.subjects,
+            blocks=blocks,
+            n_perm=200,
+            rng=np.random.default_rng(1),
+        )
+        for result, blocks in ((by_trial, [runs]), (by_run, None))
+    )
+    np.testing.assert_allclose(null, expected_null, rtol=1e-12)
+    # 1 draw in 18 gives the observed split again and counts towards p
+    assert table["p_fwer"][0] == expected["p_fwer"][0]
+    with pytest.raises(ValueError, match="one entry per contrast"):
+        permutation_familywise_separation_auc(
+            {"r": by_trial}, [("fast", "slow")], by_trial.subjects, blocks=[runs, runs]
+        )
 
 
 def test_strata_per_contrast_draw_one_relabelling_per_contrast():

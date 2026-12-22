@@ -525,6 +525,7 @@ def permute_labels_within_strata(
     *,
     blocks: Sequence[Any] | None = None,
     random_state: int | np.random.Generator | None = None,
+    n_permutations: int | None = None,
 ) -> np.ndarray:
     """Permute labels without moving any of them across a stratum.
 
@@ -547,11 +548,14 @@ def permute_labels_within_strata(
         One block per sample (e.g. the run), for a blocked design.
     random_state : int or numpy.random.Generator, optional
         Seed or generator for the draw.
+    n_permutations : int, optional
+        Number of permutations to draw. ``None`` draws one.
 
     Returns
     -------
     y_perm : np.ndarray
-        The permuted labels, aligned with *y*.
+        The permuted labels, aligned with *y*, of shape ``(n_samples,)``, or
+        ``(n_permutations, n_samples)`` when *n_permutations* is given.
 
     Raises
     ------
@@ -571,7 +575,10 @@ def permute_labels_within_strata(
         np.asarray(strata),
         None if blocks is None else np.asarray(blocks),
     )
-    return draw(np.random.default_rng(random_state))
+    rng = np.random.default_rng(random_state)
+    if n_permutations is None:
+        return draw(rng)
+    return np.stack([draw(rng) for _ in range(n_permutations)])
 
 
 def _sample_variance_and_participation_ratio(

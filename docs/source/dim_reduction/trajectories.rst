@@ -329,6 +329,9 @@ trials, ``permutation_familywise_separation_auc`` corrects for the family.
 - Each observed statistic gets
   ``p_fwer = (1 + #(max_null >= observed)) / (n_perm + 1)``.
 - The trajectories are used as given; the reducer is not refit.
+- ``blocks`` names the block of each trial, such as its run. Whole blocks then
+  swap labels inside each stratum, for a factor that is constant within a
+  block. Pass one entry per contrast; ``None`` shuffles single trials.
 
 .. code-block:: python
 

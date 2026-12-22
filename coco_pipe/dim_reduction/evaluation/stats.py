@@ -305,6 +305,49 @@ def _separation_auc(
     return float(np.trapezoid(curve[mask], result.times[mask]))
 
 
+def _separation_aucs(
+    result: TrajectoryResult,
+    labels: np.ndarray,
+    codes_a: np.ndarray,
+    codes_b: np.ndarray,
+    method: str,
+    mask: np.ndarray,
+    per_subject: bool,
+) -> np.ndarray:
+    """Separation AUC under each row of ``labels``, of shape (n_draws, n_trials).
+
+    The centroid distance is computed for all draws at once; other methods and
+    trajectories with missing values go through :func:`_separation_auc`.
+    """
+    trajectories = result.trajectories[:, mask]
+    if method != "centroid" or not np.isfinite(trajectories).all():
+        return np.array(
+            [
+                _separation_auc(
+                    result, row, codes_a, codes_b, method, mask, per_subject
+                )
+                for row in labels
+            ]
+        )
+    in_a = np.isin(labels, codes_a)
+    in_b = np.isin(labels, codes_b) & ~in_a
+    units = result.subjects if per_subject else np.zeros(len(trajectories))
+    aucs = []
+    for unit in np.unique(units):
+        rows = units == unit
+        a, b = in_a[:, rows], in_b[:, rows]
+        n_a, n_b = a.sum(axis=1, keepdims=True), b.sum(axis=1, keepdims=True)
+        if not (n_a.all() and n_b.all()):
+            raise ValueError(
+                "The contrast needs trials of both groups"
+                + (f" in every subject; {unit!r} lacks one." if per_subject else ".")
+            )
+        diff = np.tensordot(a / n_a - b / n_b, trajectories[rows], axes=1)
+        distance = np.linalg.norm(diff, axis=-1)
+        aucs.append(np.trapezoid(distance, result.times[mask], axis=1))
+    return np.mean(aucs, axis=0)
+
+
 def _check_strata(
     result: TrajectoryResult, strata: Any, per_subject: bool
 ) -> np.ndarray:
@@ -481,6 +524,7 @@ def permutation_familywise_separation_auc(
     window: tuple[float, float] | None = None,
     per_subject: bool = False,
     standardize: bool = True,
+    blocks: Sequence[Any] | None = None,
 ) -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
     """Family-wise max-statistic test of separation AUC over results and contrasts.
 
@@ -524,6 +568,10 @@ def permutation_familywise_separation_auc(
         different scales, such as one PCA per band, weigh equally. With
         ``False`` the maximum is over raw AUCs, which suits results on one
         scale.
+    blocks : sequence of (array-like of shape (n_trials,) or None), optional
+        One entry per contrast: the block of each trial, such as its run, for
+        a factor that is constant within a block. Whole blocks then swap
+        groups inside each stratum. ``None`` permutes single trials.
 
     Returns
     -------
@@ -573,19 +621,26 @@ def permutation_familywise_separation_auc(
                 f"{members[0][0]!r} in the same order."
             )
 
+    _, codes = reference._condition_coding()
     strata_rows = np.asarray(strata)
-    shared = strata_rows.ndim == 1
-    if not shared and strata_rows.shape[0] != len(contrasts):
+    if strata_rows.ndim > 1 and strata_rows.shape[0] != len(contrasts):
         raise ValueError(
             f"`strata` must have one row, or one row per contrast "
             f"({len(contrasts)}); got shape {strata_rows.shape}."
         )
+    if blocks is not None and len(blocks) != len(contrasts):
+        raise ValueError(
+            f"`blocks` must have one entry per contrast ({len(contrasts)}); "
+            f"got {len(blocks)}."
+        )
+    shared = strata_rows.ndim == 1 and blocks is None
     strata_per_contrast = [
         _check_strata(reference, row, per_subject)
-        for row in (strata_rows[None] if shared else strata_rows)
+        for row in (
+            strata_rows if strata_rows.ndim > 1 else [strata_rows] * len(contrasts)
+        )
     ]
 
-    _, codes = reference._condition_coding()
     coded = [
         (
             _contrast_name(group_a, group_b),
@@ -594,38 +649,44 @@ def permutation_familywise_separation_auc(
         )
         for group_a, group_b in contrasts
     ]
-    for (name, a, b), row in zip(
-        coded,
-        strata_per_contrast * len(coded) if shared else strata_per_contrast,
-        strict=True,
+    units = []
+    for (name, a, b), row, block in zip(
+        coded, strata_per_contrast, blocks or [None] * len(coded), strict=True
     ):
         _check_swappable(codes, a, b, row, repr(name))
+        labels = codes
+        if block is not None:  # a block holds one group, maybe several conditions
+            in_groups = [np.isin(codes, a), np.isin(codes, b)]
+            labels = np.select(in_groups, [a[0], b[0]], default=-1)
+        units.append((labels, row, block))
     masks = {key: window_mask(member.times, window) for key, member in members}
 
-    def _family(labels_per_contrast: list[np.ndarray]) -> np.ndarray:
-        return np.array(
+    def _family(labels: list[np.ndarray]) -> np.ndarray:
+        """AUCs (draws, results, contrasts) of labels (contrasts, draws, trials)."""
+        aucs = [
             [
-                [
-                    _separation_auc(
-                        member, labels, a, b, method, masks[key], per_subject
-                    )
-                    for (_, a, b), labels in zip(
-                        coded, labels_per_contrast, strict=True
-                    )
-                ]
-                for key, member in members
+                _separation_aucs(member, rows, a, b, method, masks[key], per_subject)
+                for (_, a, b), rows in zip(coded, labels, strict=True)
             ]
-        )
-
-    def _draw() -> list[np.ndarray]:
-        draws = [
-            permute_labels_within_strata(codes, row, random_state=rng)
-            for row in strata_per_contrast
+            for key, member in members
         ]
-        return draws * len(coded) if shared else draws
+        return np.moveaxis(np.array(aucs), -1, 0)
 
-    observed = _family([codes] * len(coded))
-    null_aucs = np.array([_family(_draw()) for _ in range(n_perm)])
+    def _draw(n_draws: int) -> list[np.ndarray]:
+        drawn = [
+            permute_labels_within_strata(
+                labels, row, blocks=block, random_state=rng, n_permutations=n_draws
+            )
+            for labels, row, block in (units[:1] if shared else units)
+        ]
+        return drawn * len(coded) if shared else drawn
+
+    observed = _family([codes[None]] * len(coded))[0]
+    batches = [min(256, n_perm - start) for start in range(0, n_perm, 256)]
+    null_aucs = np.concatenate([_family(_draw(n_draws)) for n_draws in batches])
+    # rounding must not hide a draw that gives the observed split again
+    ties = np.isclose(null_aucs, observed, rtol=1e-12, atol=0)
+    null_aucs = np.where(ties, observed, null_aucs)
     for m, (key, _) in enumerate(members):
         for c, (name, _, _) in enumerate(coded):
             _check_finite(observed[m, c], null_aucs[:, m, c], f"{key!r}, {name!r}")
