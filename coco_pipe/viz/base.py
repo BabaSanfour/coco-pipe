@@ -443,7 +443,7 @@ def plot_line(
     marker: str | None = None,
     markersize: float | None = None,
     linestyle: str | None = None,
-    linewidth: float = 2.0,
+    linewidth: float | None = 2.0,
     alpha: float = 1.0,
     band_alpha: float = 0.15,
     title: str | None = None,
@@ -478,7 +478,7 @@ def plot_line(
     linestyle
         Matplotlib linestyle string.
     linewidth
-        Line width in points.
+        Line width in points. ``None`` takes the theme's line width.
     alpha
         Line opacity.
     band_alpha
@@ -532,7 +532,12 @@ def plot_line(
         err = yerr.values if isinstance(yerr, pd.Series) else np.asarray(yerr)
         if error_style == "band":
             ax.fill_between(
-                x_arr, y_arr - err, y_arr + err, alpha=band_alpha, color=color
+                x_arr,
+                y_arr - err,
+                y_arr + err,
+                alpha=band_alpha,
+                color=color,
+                linewidth=0,
             )
         elif error_style == "bar":
             ax.errorbar(x_arr, y_arr, yerr=err, fmt="none", color=color, alpha=alpha)
