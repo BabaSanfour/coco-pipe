@@ -8,7 +8,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.collections import LineCollection
-from matplotlib.colors import TwoSlopeNorm
+from matplotlib.colors import Normalize, TwoSlopeNorm
 
 from ._utils import _coerce_series, coerce_sensor_layout, finalize_axes
 from .theme import DIVERGING, QUALITATIVE, SEQUENTIAL, coco_theme, figure_size
@@ -121,7 +121,6 @@ def plot_bar(
     ylabel: str | None = None,
     figsize: tuple[float, float] | None = None,
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Plot a ranked bar chart with optional error bars.
 
@@ -274,6 +273,7 @@ def plot_heatmap(
     minimum_half_range: float = 0.0,
     vmin: float | None = None,
     vmax: float | None = None,
+    norm: Normalize | None = None,
     aspect: str = "auto",
     origin: str | None = None,
     colorbar: bool = True,
@@ -287,7 +287,6 @@ def plot_heatmap(
     xtick_ha: str = "right",
     figsize: tuple[float, float] | None = None,
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Plot a 2D numeric matrix as a heatmap.
 
@@ -311,6 +310,9 @@ def plot_heatmap(
         Explicit colormap lower bound.
     vmax
         Explicit colormap upper bound.
+    norm
+        Matplotlib color normalization (e.g. ``LogNorm``). Replaces ``center``,
+        ``vmin`` and ``vmax``, which cannot be combined with it.
     aspect
         Passed directly to ``imshow``.
     origin
@@ -352,6 +354,9 @@ def plot_heatmap(
     if values.ndim != 2:
         raise ValueError("matrix must be 2D.")
 
+    if norm is not None and any(v is not None for v in (center, vmin, vmax)):
+        raise ValueError("norm cannot be combined with center, vmin or vmax.")
+
     if ax is None:
         fig, ax = plt.subplots(
             figsize=figsize or figure_size(columns=2, aspect_ratio=5 / 7),
@@ -363,7 +368,9 @@ def plot_heatmap(
     kwargs: dict[str, Any] = {"cmap": cmap, "aspect": aspect}
     if origin is not None:
         kwargs["origin"] = origin
-    if center is not None:
+    if norm is not None:
+        kwargs["norm"] = norm
+    elif center is not None:
         finite_values = values[np.isfinite(values)]
         if finite_values.size:
             if vmin is None and vmax is None:
@@ -434,6 +441,7 @@ def plot_line(
     label: str | None = None,
     color: Any | None = None,
     marker: str | None = None,
+    markersize: float | None = None,
     linestyle: str | None = None,
     linewidth: float = 2.0,
     alpha: float = 1.0,
@@ -444,7 +452,6 @@ def plot_line(
     legend: bool = False,
     figsize: tuple[float, float] | None = None,
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Plot a 2D line with optional uncertainty band or error bars.
 
@@ -466,6 +473,8 @@ def plot_line(
         Line and band color.
     marker
         Matplotlib marker string.
+    markersize
+        Marker size in points. ``None`` keeps the Matplotlib default.
     linestyle
         Matplotlib linestyle string.
     linewidth
@@ -509,6 +518,7 @@ def plot_line(
         "label": label,
         "color": color,
         "marker": marker,
+        "markersize": markersize,
         "linestyle": linestyle,
         "linewidth": linewidth,
         "alpha": alpha,
@@ -554,7 +564,6 @@ def plot_error_points(
     legend: bool = False,
     figsize: tuple[float, float] | None = None,
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Plot point estimates with optional x/y error bars and references.
 
@@ -670,7 +679,6 @@ def plot_distribution_groups(
     xtick_ha: str = "right",
     figsize: tuple[float, float] | None = None,
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Plot grouped scalar distributions as box or violin plots.
 
@@ -774,7 +782,6 @@ def plot_histogram(
     ylabel: str | None = "Count",
     figsize: tuple[float, float] | None = None,
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Plot a histogram of a 1D array of scalar values.
 
@@ -849,7 +856,6 @@ def plot_scatter2d(
     legend_title: str | None = None,
     figsize: tuple[float, float] = (5, 5),
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Scatter plot with optional class coloring.
 
@@ -999,7 +1005,6 @@ def plot_scatter3d(
     legend_title: str | None = None,
     figsize: tuple[float, float] = (5, 5),
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
     """3D scatter plot with optional class coloring.
 
@@ -1127,7 +1132,6 @@ def plot_hexbin(
     legend: bool = False,
     figsize: tuple[float, float] = (5, 5),
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Hexbin density plot for paired numeric values.
 
@@ -1226,7 +1230,6 @@ def plot_streamfield(
     ylabel: str | None = None,
     figsize: tuple[float, float] = (5, 5),
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Plot a 2D stream field from gridded vector components.
 
@@ -1331,7 +1334,6 @@ def plot_topomap(
     cbar_label: str | None = None,
     figsize: tuple[float, float] = (5, 5),
     ax: plt.Axes | None = None,
-    **_: object,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Plot a topographic map for sensor values using MNE.
 

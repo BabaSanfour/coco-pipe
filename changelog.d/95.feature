@@ -1,0 +1,1 @@
+`plot_heatmap` takes a Matplotlib `norm` (for example `LogNorm`), and `plot_line` a `markersize`. The static base plots now raise `TypeError` on an option they do not have; they ignored it before, so a misspelled option went unnoticed. The cumulative line of `plot_scree` now uses the marker size it asked for.

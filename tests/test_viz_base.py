@@ -2,6 +2,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
+from matplotlib.colors import LogNorm
 
 from coco_pipe import viz as top_viz
 from coco_pipe.viz._utils import (
@@ -756,3 +757,22 @@ def test_coerce_sensor_layout_from_info_dataframe_and_array():
     assert layout_arr.names == ["a", "b"]
     with pytest.raises(ValueError, match="Nx2"):
         coerce_sensor_layout(coords=np.array([1.0, 2.0, 3.0]))
+
+
+def test_plot_heatmap_norm_sets_the_color_scale():
+    fig, ax = plot_heatmap([[1, 2], [4, 8]], norm=LogNorm(vmin=1, vmax=8))
+    assert isinstance(ax.images[0].norm, LogNorm)
+    plt.close(fig)
+    with pytest.raises(ValueError, match="norm cannot be combined"):
+        plot_heatmap([[1, 2], [4, 8]], norm=LogNorm(), vmin=1)
+
+
+def test_plot_line_applies_markersize():
+    fig, ax = plot_line([0, 1], [0, 1], marker="o", markersize=8)
+    assert ax.lines[0].get_markersize() == 8
+    plt.close(fig)
+
+
+def test_base_plots_reject_unknown_options():
+    with pytest.raises(TypeError, match="unexpected keyword"):
+        plot_line([0, 1], [0, 1], colour="red")
