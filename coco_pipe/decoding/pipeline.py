@@ -53,6 +53,7 @@ from ._constants import (
     STATS_FILENAME,
     SWEEP_RUNS_FILENAME,
 )
+from ._diagnostics import proba_columns
 from ._splitters import resolve_effective_n_splits
 from .configs import ExperimentConfig
 from .experiment import Experiment
@@ -68,6 +69,7 @@ from .persistence import (
     write_run_status,
 )
 from .result import ExperimentResult
+from .stats import TEMPORAL_COLUMNS
 
 LOGGER = logging.getLogger(__name__)
 
@@ -875,6 +877,26 @@ class Sweep:
             rest = [col for col in df.columns if col != "output_dir"]
             return df[["output_dir", *rest]].reset_index(drop=True)
         return df.reset_index(drop=True)
+
+    def unit_predictions(
+        self,
+        rows: pd.DataFrame | None = None,
+        *,
+        unit: str = "inference_unit",
+        keep: Sequence[str] = (),
+    ) -> pd.DataFrame:
+        """One row per fit, model, ``unit`` and label with mean ``y_proba_*``.
+
+        Keeps ``keep`` columns (first value); fits without predictions are absent.
+        """
+        preds = self.predictions(rows)
+        if preds.empty:
+            return preds
+        time = [c for c in TEMPORAL_COLUMNS if c in preds and preds[c].notna().any()]
+        keys = ["fit", "Model", unit, "y_true", *time]
+        probs = proba_columns(preds.columns)
+        how = dict.fromkeys(keep, "first") | dict.fromkeys(probs, "mean")
+        return preds.groupby(keys, sort=False, dropna=False).agg(how).reset_index()
 
 
 def read_sweep(output_root: str | Path) -> Sweep:

@@ -632,3 +632,15 @@ def test_allocate_inner_jobs_with_more_splits_than_jobs():
 
     assert reallocated.n_jobs == 4
     assert reallocated.tuning.n_jobs == 1
+
+
+def test_unit_predictions_averages_windows_and_keeps_columns(tmp_path):
+    pairs = np.repeat([0, 0, 1, 1, 2, 3, 3, 4, 4, 5], 2)
+    unit = _unit(tmp_path / "u", groups=pairs, inferential_unit="Subject")
+    unit.sample_metadata["group_id"] = pairs
+    execute_decoding_sweep([unit], [], config={"n_jobs": 1}, output_root=tmp_path)
+    sweep = read_sweep(tmp_path)
+    out = sweep.unit_predictions(unit="Subject", keep=("Group",))
+    by_unit, uid = sweep.predictions().groupby("Subject", sort=False), out["Subject"]
+    assert len(out) == 10 and list(out["Group"]) == list(by_unit["Group"].first()[uid])
+    np.testing.assert_allclose(out["y_proba_1"], by_unit["y_proba_1"].mean()[uid])

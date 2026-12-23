@@ -9,6 +9,7 @@ from coco_pipe.report.decoding_sweep import (
     add_scientific_overview,
     build_classical_taxonomy_sections,
     build_comparison_section,
+    collect_comparison_runs,
     collect_mode_results,
     collect_results,
     enrich_head_to_head_frame,
@@ -773,3 +774,10 @@ def test_collect_mode_results_loads_successful_unique_artifacts(tmp_path):
     assert set(collection.summary["unit_name"]) == {"Fz"}
     loaded = collection.result(next(iter(collection.results)))
     assert not loaded.summary().empty
+    tagged = collect_comparison_runs(
+        [{"roots": [tmp_path], "columns": {"tag": "a", "r": lambda _f, r: r.name}}]
+    )
+    assert set(tagged["tag"]) == {"a"} and set(tagged["r"]) == {tmp_path.name}
+    assert "comparison_family" not in tagged.columns
+    with pytest.raises(RuntimeError):
+        collect_comparison_runs([{"roots": [tmp_path / "missing"]}])
