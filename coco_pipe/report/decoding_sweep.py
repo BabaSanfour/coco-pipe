@@ -2065,30 +2065,29 @@ def collect_comparison_runs(
         The filter columns are also required: a sweep missing any of them is
         skipped rather than raising.
     ``family``
-        The ``comparison_family`` tag: either a string, or a callable
+        Optional ``comparison_family`` tag: either a string, or a callable
         ``(frame, root) -> str`` evaluated per surviving sweep.
+    ``columns``
+        Optional ``column -> value`` or ``(frame, root) -> value`` tags to add.
     ``space`` / ``source``
         Optional overrides for the ``comparison_space`` / ``source_run`` tags;
         callables of ``root``. Default to ``root.name`` and ``str(root)``.
 
     The read/filter/tag/concat boilerplate lives here; callers keep only their
-    study-specific glob patterns, row filters and family policy. Missing or
-    empty sweep inventories are skipped. Returns an empty frame when nothing
-    survives.
+    study-specific glob patterns, row filters and family policy. Unreadable
+    runs raise; sweeps missing a filter column or empty after filtering are
+    skipped. Returns an empty frame when nothing survives.
     """
     frames: list[pd.DataFrame] = []
     for source in sources:
         filters = dict(source.get("filters", {}))
         required = set(filters)
-        family = source["family"]
+        family = source.get("family")
         space = source.get("space", lambda root: Path(root).name)
         run = source.get("source", lambda root: str(Path(root)))
         for raw_root in source.get("roots", ()):
             root = Path(raw_root)
-            try:
-                frame = pd.DataFrame(load_sweep_records(root))
-            except RuntimeError:
-                continue
+            frame = pd.DataFrame(load_sweep_records(root))
             if not required.issubset(frame.columns):
                 continue
             for column, value in filters.items():
@@ -2096,11 +2095,14 @@ def collect_comparison_runs(
             frame = frame.copy()
             if frame.empty:
                 continue
-            frame["comparison_family"] = (
-                family(frame, root) if callable(family) else family
-            )
+            if family is not None:
+                frame["comparison_family"] = (
+                    family(frame, root) if callable(family) else family
+                )
             frame["comparison_space"] = space(root) if callable(space) else space
             frame["source_run"] = run(root) if callable(run) else run
+            for column, value in source.get("columns", {}).items():
+                frame[column] = value(frame, root) if callable(value) else value
             frames.append(frame)
     if not frames:
         return pd.DataFrame()

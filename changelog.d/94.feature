@@ -1,0 +1,1 @@
+`Sweep.unit_predictions` averages the saved predictions of a sweep into one row per fit, model, unit and label, and can keep other columns. `collect_comparison_runs` accepts `columns` to add context to each run, `family` is optional, and a run whose inventory cannot be read now raises an error instead of being skipped.
