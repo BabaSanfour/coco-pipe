@@ -9,8 +9,11 @@ import numpy as np
 import pandas as pd
 from matplotlib.collections import LineCollection
 from matplotlib.colors import Normalize, TwoSlopeNorm
+from matplotlib.text import Text
+from matplotlib.transforms import ScaledTranslation, blended_transform_factory
+from scipy import stats
 
-from ._utils import _coerce_series, coerce_sensor_layout, finalize_axes
+from ._utils import _coerce_series, coerce_sensor_layout, finalize_axes, get_figure
 from .theme import DIVERGING, QUALITATIVE, SEQUENTIAL, coco_theme, figure_size
 
 
@@ -102,6 +105,57 @@ def _plot_alpha_encoded_line(
     ax.add_collection(lc)
     if label is not None:
         ax.plot([], [], color=base_color, linewidth=linewidth, label=label)
+
+
+def panel_letter(
+    ax: plt.Axes,
+    letter: str,
+    *,
+    offset: tuple[float, float] = (-26.0, 3.0),
+    level_with: plt.Axes | None = None,
+    at_figure_edge: bool = False,
+) -> Text:
+    """Write the bold letter of a panel outside the top-left corner of its axes.
+
+    The letter takes the theme's title size. It does not move the axes, and a figure
+    saved with a tight bounding box keeps it.
+
+    Parameters
+    ----------
+    ax
+        Axes of the panel.
+    letter
+        Text of the letter, for example ``"a"``.
+    offset
+        Distance in points from the corner to the bottom left of the letter,
+        rightward and upward.
+    level_with
+        Axes whose top sets the height, to align the letters of a row. ``None``
+        uses ``ax``.
+    at_figure_edge
+        Start from the left edge of the figure (or subfigure) instead of the axes.
+
+    Returns
+    -------
+    matplotlib.text.Text
+        The letter.
+    """
+    fig = ax.figure
+    corner = blended_transform_factory(
+        fig.transSubfigure if at_figure_edge else ax.transAxes,
+        (level_with or ax).transAxes,
+    )
+    shift = ScaledTranslation(offset[0] / 72, offset[1] / 72, fig.dpi_scale_trans)
+    return fig.text(
+        0.0,
+        1.0,
+        letter,
+        transform=corner + shift,
+        fontsize=plt.rcParams["axes.titlesize"],
+        fontweight="bold",
+        ha="left",
+        va="bottom",
+    )
 
 
 def plot_bar(
@@ -462,8 +516,9 @@ def plot_line(
     y
         Vertical axis values aligned with ``x``.
     yerr
-        Optional symmetric error magnitudes. Rendered as a shaded band or
-        error bars depending on ``error_style``.
+        Optional error magnitudes, one per point, or a ``(2, n)`` array with the
+        magnitudes below and above the line. Rendered as a shaded band or error
+        bars depending on ``error_style``.
     error_style
         ``"band"`` for a filled ``fill_between`` region, ``"bar"`` for
         ``errorbar`` caps.
@@ -531,10 +586,11 @@ def plot_line(
     if yerr is not None:
         err = yerr.values if isinstance(yerr, pd.Series) else np.asarray(yerr)
         if error_style == "band":
+            below, above = err if err.ndim == 2 else (err, err)
             ax.fill_between(
                 x_arr,
-                y_arr - err,
-                y_arr + err,
+                y_arr - below,
+                y_arr + above,
                 alpha=band_alpha,
                 color=color,
                 linewidth=0,
@@ -555,7 +611,10 @@ def plot_error_points(
     yerr: Any | None = None,
     labels: Sequence[Any] | None = None,
     marker: str = "o",
+    markersize: float | None = None,
+    markerfacecolor: Any | None = None,
     color: Any | None = None,
+    linewidth: float | None = None,
     label: str | None = None,
     capsize: float = 3.0,
     reference_x: float | None = None,
@@ -586,8 +645,15 @@ def plot_error_points(
         Tick labels placed at each ``x`` position.
     marker
         Matplotlib marker string.
+    markersize
+        Marker size in points. ``None`` takes the theme's marker size.
+    markerfacecolor
+        Marker fill, for example ``"white"`` for open markers. ``None`` keeps the
+        point color.
     color
         Point and error bar color.
+    linewidth
+        Error bar width in points. ``None`` takes the theme's line width.
     label
         Legend label for the point series.
     capsize
@@ -650,6 +716,9 @@ def plot_error_points(
         color=color,
         label=label,
         capsize=capsize,
+        markersize=markersize,
+        elinewidth=linewidth,
+        **({} if markerfacecolor is None else {"markerfacecolor": markerfacecolor}),
     )
     if labels is not None:
         ax.set_xticks(x_arr)
@@ -705,6 +774,105 @@ def plot_interval_bars(
         for start, end in pairs:
             ax.plot([start, end], [y, y], color=color, linewidth=linewidth)
     return ax.get_figure(), ax
+
+
+def plot_paired_points(
+    first: Sequence[float] | np.ndarray,
+    second: Sequence[float] | np.ndarray,
+    labels: tuple[str, str],
+    *,
+    summaries: Sequence[tuple[float, float, float]] | None = None,
+    marks: tuple[str, str] | None = None,
+    comparison: str | None = None,
+    color: Any = "0.4",
+    summary_color: Any = "black",
+    ylabel: str | None = None,
+    figsize: tuple[float, float] | None = None,
+    ax: plt.Axes | None = None,
+) -> tuple[plt.Figure, plt.Axes]:
+    """Plot one value per unit in two conditions, a line joining each unit's pair.
+
+    The mean of each condition and its interval stand beside the points.
+
+    Parameters
+    ----------
+    first, second
+        Values of the two conditions, in the same order of units (for example
+        subjects).
+    labels
+        Names of the two conditions, used as tick labels.
+    summaries
+        ``(mean, low, high)`` of each condition. ``None`` computes the mean and its
+        Student-t 95% confidence interval over the finite values.
+    marks
+        Text above each interval, such as a significance marker.
+    comparison
+        Text above a bracket that joins the two conditions, such as the marker of
+        the paired test. ``None`` draws no bracket.
+    color
+        Color of the points and of the lines between them.
+    summary_color
+        Color of the means, their intervals and the bracket.
+    ylabel
+        Optional y-axis label.
+    figsize
+        Figure size used when creating new axes.
+    ax
+        Existing Matplotlib axes to draw into.
+
+    Returns
+    -------
+    tuple[matplotlib.figure.Figure, matplotlib.axes.Axes]
+        The created or reused figure and axes.
+    """
+    pairs = np.stack([np.asarray(first, float), np.asarray(second, float)])
+    if summaries is None:
+        summaries = []
+        for values in pairs:
+            finite = values[np.isfinite(values)]
+            mean = finite.mean()
+            half = stats.sem(finite) * stats.t.ppf(0.975, finite.size - 1)
+            summaries.append((mean, mean - half, mean + half))
+
+    fig, ax = get_figure(ax, figsize, figure_size(columns=1))
+    ax.plot(
+        [0, 1],
+        pairs,
+        color=color,
+        linewidth=0.4,
+        alpha=0.6,
+        marker="o",
+        markersize=2.2,
+        markeredgewidth=0,
+    )
+    for position, (mean, low, high) in zip((-0.3, 1.3), summaries, strict=True):
+        plot_error_points(
+            [position],
+            [mean],
+            yerr=[[mean - low], [high - mean]],
+            color=summary_color,
+            capsize=0,
+            ax=ax,
+        )
+    above = {"textcoords": "offset points", "ha": "center", "va": "bottom"}
+    if marks is not None:
+        for position, (_, _, high), mark in zip(
+            (-0.3, 1.3), summaries, marks, strict=True
+        ):
+            ax.annotate(mark, (position, high), xytext=(0, 2), **above)
+    if comparison is not None:
+        low, high = ax.get_ylim()
+        span = high - low
+        top = high + 0.08 * span
+        foot = top - 0.03 * span
+        ax.plot(
+            [0, 0, 1, 1], [foot, top, top, foot], color=summary_color, linewidth=0.6
+        )
+        ax.annotate(comparison, (0.5, top), xytext=(0, 1), **above)
+        ax.set_ylim(low, top + 0.15 * span)
+    ax.set(xlim=(-0.6, 1.6), xticks=[0, 1], xticklabels=labels)
+    finalize_axes(ax, ylabel=ylabel)
+    return fig, ax
 
 
 def plot_distribution_groups(
