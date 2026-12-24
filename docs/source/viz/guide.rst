@@ -183,6 +183,8 @@ All primitives share a consistent contract:
      - 2D line with optional error band or bars.
    * - ``plot_error_points``
      - Scatter of point estimates with x/y error bars and optional reference lines.
+   * - ``plot_interval_bars``
+     - Horizontal bars below the curves that mark intervals of the x axis, such as significant clusters.
    * - ``plot_distribution_groups``
      - Grouped box or violin with overlaid jittered points.
    * - ``plot_scatter2d``

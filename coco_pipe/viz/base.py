@@ -667,6 +667,46 @@ def plot_error_points(
     return fig, ax
 
 
+def plot_interval_bars(
+    intervals: Sequence[np.ndarray | Sequence[tuple[float, float]]],
+    colors: Sequence[Any],
+    ax: plt.Axes,
+    *,
+    offset: float = 0.04,
+    spacing: float = 0.035,
+    linewidth: float = 1.8,
+) -> tuple[plt.Figure, plt.Axes]:
+    """Mark intervals of the x axis, such as significant clusters, below the curves.
+
+    Parameters
+    ----------
+    intervals
+        One entry per row of bars: its ``(start, end)`` pairs, possibly none. The
+        first row is the lowest, and an empty row keeps its place.
+    colors
+        One color per row.
+    ax
+        Axes that already hold the curves.
+    offset
+        Height of the first row, as a fraction of the y range.
+    spacing
+        Distance between two rows, as a fraction of the y range.
+    linewidth
+        Bar thickness in points.
+
+    Returns
+    -------
+    tuple[matplotlib.figure.Figure, matplotlib.axes.Axes]
+        The figure and axes drawn into.
+    """
+    low, high = ax.get_ylim()
+    for row, (pairs, color) in enumerate(zip(intervals, colors, strict=True)):
+        y = low + (offset + spacing * row) * (high - low)
+        for start, end in pairs:
+            ax.plot([start, end], [y, y], color=color, linewidth=linewidth)
+    return ax.get_figure(), ax
+
+
 def plot_distribution_groups(
     groups: Sequence[Sequence[float] | np.ndarray | pd.Series],
     labels: Sequence[Any],
