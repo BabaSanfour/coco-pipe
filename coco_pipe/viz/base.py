@@ -107,6 +107,20 @@ def _plot_alpha_encoded_line(
         ax.plot([], [], color=base_color, linewidth=linewidth, label=label)
 
 
+def _draw_references(
+    ax: plt.Axes,
+    x: float | None,
+    y: float | None,
+    style: Mapping[str, Any] | None,
+) -> None:
+    """Draw a vertical line at ``x`` and a horizontal line at ``y``."""
+    kwargs = {"color": "0.5", "linestyle": "--", "linewidth": 1, **(style or {})}
+    if x is not None:
+        ax.axvline(x, **kwargs)
+    if y is not None:
+        ax.axhline(y, **kwargs)
+
+
 def panel_letter(
     ax: plt.Axes,
     letter: str,
@@ -500,6 +514,12 @@ def plot_line(
     linewidth: float | None = 2.0,
     alpha: float = 1.0,
     band_alpha: float = 0.15,
+    reference_x: float | None = None,
+    reference_y: float | None = None,
+    reference_style: Mapping[str, Any] | None = None,
+    reference_y_style: Mapping[str, Any] | None = None,
+    span_x: tuple[float, float] | None = None,
+    span_style: Mapping[str, Any] | None = None,
     title: str | None = None,
     xlabel: str | None = None,
     ylabel: str | None = None,
@@ -538,6 +558,19 @@ def plot_line(
         Line opacity.
     band_alpha
         Opacity of the uncertainty band when ``error_style="band"``.
+    reference_x
+        Draw a vertical dashed reference line at this x value, such as an event.
+    reference_y
+        Draw a horizontal dashed reference line at this y value, such as zero.
+    reference_style
+        Optional style overrides for the reference lines.
+    reference_y_style
+        Further overrides for the horizontal line only.
+    span_x
+        Shade this ``(start, end)`` interval of the x axis behind the line, such as
+        an averaging window.
+    span_style
+        Optional style overrides for the shaded interval.
     title
         Optional axes title.
     xlabel
@@ -581,6 +614,14 @@ def plot_line(
     line_kwargs = {
         key: value for key, value in line_kwargs.items() if value is not None
     }
+    if span_x is not None:
+        ax.axvspan(
+            *span_x,
+            **{"color": "0.9", "linewidth": 0, "zorder": 0, **(span_style or {})},
+        )
+    behind = {"zorder": 0.5, **(reference_style or {})}
+    _draw_references(ax, reference_x, None, behind)
+    _draw_references(ax, None, reference_y, {**behind, **(reference_y_style or {})})
     ax.plot(x_arr, y_arr, **line_kwargs)
 
     if yerr is not None:
@@ -699,13 +740,7 @@ def plot_error_points(
     else:
         fig = ax.get_figure()
 
-    ref_kwargs = {"color": "0.5", "linestyle": "--", "linewidth": 1}
-    if reference_style:
-        ref_kwargs.update(reference_style)
-    if reference_x is not None:
-        ax.axvline(reference_x, **ref_kwargs)
-    if reference_y is not None:
-        ax.axhline(reference_y, **ref_kwargs)
+    _draw_references(ax, reference_x, reference_y, reference_style)
 
     ax.errorbar(
         x_arr,
@@ -1142,13 +1177,7 @@ def plot_scatter2d(
     else:
         fig = ax.get_figure()
 
-    ref_kwargs = {"color": "0.5", "linestyle": "--", "linewidth": 1}
-    if reference_style:
-        ref_kwargs.update(reference_style)
-    if reference_x is not None:
-        ax.axvline(reference_x, **ref_kwargs)
-    if reference_y is not None:
-        ax.axhline(reference_y, **ref_kwargs)
+    _draw_references(ax, reference_x, reference_y, reference_style)
 
     if labels is None:
         scatter_kwargs = {"s": s, "alpha": alpha}

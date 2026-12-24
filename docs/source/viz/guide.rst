@@ -180,7 +180,7 @@ All primitives share a consistent contract:
    * - ``plot_bar``
      - Ranked bars with optional error bars, sorting, ``top_n``, horizontal/vertical layout, colormap-by-value.
    * - ``plot_line``
-     - 2D line with optional error band or bars.
+     - 2D line with optional error band or bars, reference lines and a shaded x interval.
    * - ``plot_error_points``
      - Scatter of point estimates with x/y error bars and optional reference lines.
    * - ``plot_interval_bars``
