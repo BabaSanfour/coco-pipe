@@ -11,7 +11,6 @@ from matplotlib.collections import LineCollection
 from matplotlib.colors import Normalize, TwoSlopeNorm
 from matplotlib.text import Text
 from matplotlib.transforms import ScaledTranslation, blended_transform_factory
-from scipy import stats
 
 from ._utils import _coerce_series, coerce_sensor_layout, finalize_axes, get_figure
 from .theme import DIVERGING, QUALITATIVE, SEQUENTIAL, coco_theme, figure_size
@@ -655,7 +654,6 @@ def plot_error_points(
     markersize: float | None = None,
     markerfacecolor: Any | None = None,
     color: Any | None = None,
-    linewidth: float | None = None,
     label: str | None = None,
     capsize: float = 3.0,
     reference_x: float | None = None,
@@ -693,8 +691,6 @@ def plot_error_points(
         point color.
     color
         Point and error bar color.
-    linewidth
-        Error bar width in points. ``None`` takes the theme's line width.
     label
         Legend label for the point series.
     capsize
@@ -752,7 +748,6 @@ def plot_error_points(
         label=label,
         capsize=capsize,
         markersize=markersize,
-        elinewidth=linewidth,
         **({} if markerfacecolor is None else {"markerfacecolor": markerfacecolor}),
     )
     if labels is not None:
@@ -775,10 +770,6 @@ def plot_interval_bars(
     intervals: Sequence[np.ndarray | Sequence[tuple[float, float]]],
     colors: Sequence[Any],
     ax: plt.Axes,
-    *,
-    offset: float = 0.04,
-    spacing: float = 0.035,
-    linewidth: float = 1.8,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Mark intervals of the x axis, such as significant clusters, below the curves.
 
@@ -791,12 +782,6 @@ def plot_interval_bars(
         One color per row.
     ax
         Axes that already hold the curves.
-    offset
-        Height of the first row, as a fraction of the y range.
-    spacing
-        Distance between two rows, as a fraction of the y range.
-    linewidth
-        Bar thickness in points.
 
     Returns
     -------
@@ -805,9 +790,9 @@ def plot_interval_bars(
     """
     low, high = ax.get_ylim()
     for row, (pairs, color) in enumerate(zip(intervals, colors, strict=True)):
-        y = low + (offset + spacing * row) * (high - low)
+        y = low + (0.04 + 0.035 * row) * (high - low)
         for start, end in pairs:
-            ax.plot([start, end], [y, y], color=color, linewidth=linewidth)
+            ax.plot([start, end], [y, y], color=color, linewidth=1.8)
     return ax.get_figure(), ax
 
 
@@ -816,7 +801,7 @@ def plot_paired_points(
     second: Sequence[float] | np.ndarray,
     labels: tuple[str, str],
     *,
-    summaries: Sequence[tuple[float, float, float]] | None = None,
+    summaries: Sequence[tuple[float, float, float]],
     marks: tuple[str, str] | None = None,
     comparison: str | None = None,
     color: Any = "0.4",
@@ -837,8 +822,7 @@ def plot_paired_points(
     labels
         Names of the two conditions, used as tick labels.
     summaries
-        ``(mean, low, high)`` of each condition. ``None`` computes the mean and its
-        Student-t 95% confidence interval over the finite values.
+        Mean and interval limits, ``(mean, low, high)``, of each condition.
     marks
         Text above each interval, such as a significance marker.
     comparison
@@ -861,14 +845,6 @@ def plot_paired_points(
         The created or reused figure and axes.
     """
     pairs = np.stack([np.asarray(first, float), np.asarray(second, float)])
-    if summaries is None:
-        summaries = []
-        for values in pairs:
-            finite = values[np.isfinite(values)]
-            mean = finite.mean()
-            half = stats.sem(finite) * stats.t.ppf(0.975, finite.size - 1)
-            summaries.append((mean, mean - half, mean + half))
-
     fig, ax = get_figure(ax, figsize, figure_size(columns=1))
     ax.plot(
         [0, 1],

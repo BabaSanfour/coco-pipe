@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Literal
 
-ThemeMode = Literal["paper", "journal", "notebook", "poster"]
+ThemeMode = Literal["paper", "notebook", "poster"]
 ColorKind = Literal["categorical", "continuous"]
 
 DIVERGING: str = "RdBu_r"
@@ -36,30 +36,6 @@ _PAPER_RC: dict = {
     "axes.spines.top": False,
     "axes.spines.right": False,
 }
-# Final size of a journal figure: all text 7 pt and black.
-_JOURNAL_RC: dict = {
-    **_PAPER_RC,
-    **dict.fromkeys(
-        (
-            "font.size",
-            "axes.labelsize",
-            "axes.titlesize",
-            "xtick.labelsize",
-            "ytick.labelsize",
-            "legend.fontsize",
-            "legend.title_fontsize",
-            "figure.labelsize",
-            "figure.titlesize",
-        ),
-        7,
-    ),
-    **dict.fromkeys(
-        ("text.color", "axes.labelcolor", "xtick.color", "ytick.color"), "black"
-    ),
-    "axes.grid": False,
-    "axes.linewidth": 0.6,
-    "pdf.fonttype": 42,
-}
 _NOTEBOOK_RC: dict = {
     **_PAPER_RC,
     "axes.labelsize": 13,
@@ -79,12 +55,7 @@ _POSTER_RC: dict = {
     "figure.titlesize": 20,
 }
 
-_MODE_RC = {
-    "paper": _PAPER_RC,
-    "journal": _JOURNAL_RC,
-    "notebook": _NOTEBOOK_RC,
-    "poster": _POSTER_RC,
-}
+_MODE_RC = {"paper": _PAPER_RC, "notebook": _NOTEBOOK_RC, "poster": _POSTER_RC}
 # Mode and colorblind setting in use, taken by every plot that does not name its own.
 _ACTIVE: ContextVar[tuple[ThemeMode, bool]] = ContextVar(
     "coco_theme", default=("paper", False)
@@ -107,7 +78,7 @@ def coco_theme(mode: ThemeMode | None = None, colorblind: bool | None = None):
     """Scope rcParams to a with-block. Safe in notebooks and tests.
 
     An argument left at ``None`` keeps the setting in use, so plots drawn inside
-    ``with coco_theme("journal")`` or after ``set_coco_theme("journal")`` follow it.
+    ``with coco_theme("poster")`` or after ``set_coco_theme("poster")`` follow it.
     """
     import matplotlib as mpl
 
