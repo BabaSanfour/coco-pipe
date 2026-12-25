@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Literal
 
-ThemeMode = Literal["paper", "notebook", "poster"]
+ThemeMode = Literal["paper", "journal", "notebook", "poster"]
 ColorKind = Literal["categorical", "continuous"]
 
 DIVERGING: str = "RdBu_r"
@@ -35,6 +36,33 @@ _PAPER_RC: dict = {
     "axes.spines.top": False,
     "axes.spines.right": False,
 }
+# Final size of a journal figure: all text 7 pt and black, thin lines, small markers.
+_JOURNAL_RC: dict = {
+    **_PAPER_RC,
+    **dict.fromkeys(
+        (
+            "font.size",
+            "axes.labelsize",
+            "axes.titlesize",
+            "xtick.labelsize",
+            "ytick.labelsize",
+            "legend.fontsize",
+            "legend.title_fontsize",
+            "figure.labelsize",
+            "figure.titlesize",
+        ),
+        7,
+    ),
+    **dict.fromkeys(
+        ("text.color", "axes.labelcolor", "xtick.color", "ytick.color"), "black"
+    ),
+    "axes.grid": False,
+    "axes.linewidth": 0.6,
+    "lines.linewidth": 1.1,
+    "lines.markersize": 3,
+    "legend.frameon": False,
+    "pdf.fonttype": 42,
+}
 _NOTEBOOK_RC: dict = {
     **_PAPER_RC,
     "axes.labelsize": 13,
@@ -54,7 +82,16 @@ _POSTER_RC: dict = {
     "figure.titlesize": 20,
 }
 
-_MODE_RC = {"paper": _PAPER_RC, "notebook": _NOTEBOOK_RC, "poster": _POSTER_RC}
+_MODE_RC = {
+    "paper": _PAPER_RC,
+    "journal": _JOURNAL_RC,
+    "notebook": _NOTEBOOK_RC,
+    "poster": _POSTER_RC,
+}
+# Mode and colorblind setting in use, taken by every plot that does not name its own.
+_ACTIVE: ContextVar[tuple[ThemeMode, bool]] = ContextVar(
+    "coco_theme", default=("paper", False)
+)
 
 
 def _rc_for(mode: ThemeMode, colorblind: bool) -> dict:
@@ -69,16 +106,28 @@ def _rc_for(mode: ThemeMode, colorblind: bool) -> dict:
 
 
 @contextmanager
-def coco_theme(mode: ThemeMode = "paper", colorblind: bool = False):
-    """Scope rcParams to a with-block. Safe in notebooks and tests."""
+def coco_theme(mode: ThemeMode | None = None, colorblind: bool | None = None):
+    """Scope rcParams to a with-block. Safe in notebooks and tests.
+
+    An argument left at ``None`` keeps the setting in use, so plots drawn inside
+    ``with coco_theme("journal")`` or after ``set_coco_theme("journal")`` follow it.
+    """
     import matplotlib as mpl
 
+    active_mode, active_colorblind = _ACTIVE.get()
+    setting = (
+        active_mode if mode is None else mode,
+        active_colorblind if colorblind is None else colorblind,
+    )
+    rc = _rc_for(*setting)
     old = mpl.rcParams.copy()
-    mpl.rcParams.update(_rc_for(mode, colorblind))
+    token = _ACTIVE.set(setting)
+    mpl.rcParams.update(rc)
     try:
         yield
     finally:
         mpl.rcParams.update(old)
+        _ACTIVE.reset(token)
 
 
 def set_coco_theme(mode: ThemeMode = "paper", colorblind: bool = False) -> None:
@@ -86,6 +135,7 @@ def set_coco_theme(mode: ThemeMode = "paper", colorblind: bool = False) -> None:
     import matplotlib as mpl
 
     mpl.rcParams.update(_rc_for(mode, colorblind))
+    _ACTIVE.set((mode, colorblind))
 
 
 def figure_size(
