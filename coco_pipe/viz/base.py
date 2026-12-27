@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.collections import LineCollection
 from matplotlib.colors import Normalize, TwoSlopeNorm
+from matplotlib.patches import Rectangle
 from matplotlib.text import Text
 from matplotlib.transforms import ScaledTranslation, blended_transform_factory
 
@@ -106,18 +107,50 @@ def _plot_alpha_encoded_line(
         ax.plot([], [], color=base_color, linewidth=linewidth, label=label)
 
 
-def _draw_references(
+def plot_references(
     ax: plt.Axes,
-    x: float | None,
-    y: float | None,
-    style: Mapping[str, Any] | None,
-) -> None:
-    """Draw a vertical line at ``x`` and a horizontal line at ``y``."""
-    kwargs = {"color": "0.5", "linestyle": "--", "linewidth": 1, **(style or {})}
-    if x is not None:
-        ax.axvline(x, **kwargs)
-    if y is not None:
-        ax.axhline(y, **kwargs)
+    x: float | Sequence[float] | None = None,
+    y: float | Sequence[float] | None = None,
+    span_x: tuple[float, float] | None = None,
+    style: Mapping[str, Any] | None = None,
+    y_style: Mapping[str, Any] | None = None,
+    span_style: Mapping[str, Any] | None = None,
+) -> tuple[plt.Figure, plt.Axes]:
+    """Draw reference lines, such as events or zero, and a shaded x interval.
+
+    Parameters
+    ----------
+    ax
+        Axes to draw into.
+    x
+        Position, or positions, of the vertical lines.
+    y
+        Position, or positions, of the horizontal lines.
+    span_x
+        Shade this ``(start, end)`` interval of the x axis.
+    style
+        Style overrides of the lines, dashed gray by default.
+    y_style
+        Further overrides for the horizontal lines only.
+    span_style
+        Style overrides of the shaded interval, light gray by default.
+
+    Returns
+    -------
+    tuple[matplotlib.figure.Figure, matplotlib.axes.Axes]
+        The figure and axes drawn into.
+    """
+    if span_x is not None:
+        ax.axvspan(
+            *span_x,
+            **{"color": "0.9", "linewidth": 0, "zorder": 0, **(span_style or {})},
+        )
+    lines = {"color": "0.5", "linestyle": "--", "linewidth": 1, **(style or {})}
+    for position in np.atleast_1d([] if x is None else x):
+        ax.axvline(position, **lines)
+    for position in np.atleast_1d([] if y is None else y):
+        ax.axhline(position, **{**lines, **(y_style or {})})
+    return ax.get_figure(), ax
 
 
 def panel_letter(
@@ -335,6 +368,8 @@ def plot_heatmap(
     matrix: pd.DataFrame | Sequence[Sequence[float]] | np.ndarray,
     x_labels: Sequence[Any] | None = None,
     y_labels: Sequence[Any] | None = None,
+    x_range: tuple[float, float] | None = None,
+    row_intervals: Sequence[Sequence[tuple[float, float]]] | None = None,
     cmap: str = SEQUENTIAL,
     center: float | None = None,
     minimum_half_range: float = 0.0,
@@ -365,6 +400,12 @@ def plot_heatmap(
         Column tick labels. Overrides DataFrame column names.
     y_labels
         Row tick labels. Overrides DataFrame index.
+    x_range
+        ``(start, end)`` of a continuous x axis, such as time, that the columns
+        sample evenly. The axis then has numeric ticks instead of column labels.
+    row_intervals
+        One entry per row: the ``(start, end)`` pairs of the x axis to outline, such
+        as significant clusters, possibly none.
     cmap
         Colormap name.
     center
@@ -423,6 +464,8 @@ def plot_heatmap(
 
     if norm is not None and any(v is not None for v in (center, vmin, vmax)):
         raise ValueError("norm cannot be combined with center, vmin or vmax.")
+    if x_range is not None:
+        x_labels = None
 
     if ax is None:
         fig, ax = plt.subplots(
@@ -432,9 +475,13 @@ def plot_heatmap(
     else:
         fig = ax.get_figure()
 
-    kwargs: dict[str, Any] = {"cmap": cmap, "aspect": aspect}
+    # No interpolation: it would blend the colors of neighboring cells.
+    kwargs: dict[str, Any] = {"cmap": cmap, "aspect": aspect, "interpolation": "none"}
     if origin is not None:
         kwargs["origin"] = origin
+    if x_range is not None:
+        rows = (-0.5, values.shape[0] - 0.5)
+        kwargs["extent"] = (*x_range, *(rows if origin == "lower" else rows[::-1]))
     if norm is not None:
         kwargs["norm"] = norm
     elif center is not None:
@@ -476,6 +523,10 @@ def plot_heatmap(
     if y_labels is not None:
         ax.set_yticks(np.arange(values.shape[0]))
         ax.set_yticklabels([str(value) for value in y_labels])
+
+    for row_idx, pairs in enumerate(row_intervals or ()):
+        for start, end in pairs:
+            ax.add_patch(Rectangle((start, row_idx - 0.5), end - start, 1, fill=False))
 
     if annotate:
         for row_idx in range(values.shape[0]):
@@ -613,14 +664,15 @@ def plot_line(
     line_kwargs = {
         key: value for key, value in line_kwargs.items() if value is not None
     }
-    if span_x is not None:
-        ax.axvspan(
-            *span_x,
-            **{"color": "0.9", "linewidth": 0, "zorder": 0, **(span_style or {})},
-        )
-    behind = {"zorder": 0.5, **(reference_style or {})}
-    _draw_references(ax, reference_x, None, behind)
-    _draw_references(ax, None, reference_y, {**behind, **(reference_y_style or {})})
+    plot_references(
+        ax,
+        reference_x,
+        reference_y,
+        span_x,
+        style={"zorder": 0.5, **(reference_style or {})},
+        y_style=reference_y_style,
+        span_style=span_style,
+    )
     ax.plot(x_arr, y_arr, **line_kwargs)
 
     if yerr is not None:
@@ -736,7 +788,7 @@ def plot_error_points(
     else:
         fig = ax.get_figure()
 
-    _draw_references(ax, reference_x, reference_y, reference_style)
+    plot_references(ax, reference_x, reference_y, style=reference_style)
 
     ax.errorbar(
         x_arr,
@@ -904,7 +956,7 @@ def plot_distribution_groups(
     figsize: tuple[float, float] | None = None,
     ax: plt.Axes | None = None,
 ) -> tuple[plt.Figure, plt.Axes]:
-    """Plot grouped scalar distributions as box or violin plots.
+    """Plot grouped scalar distributions as box plots, violin plots or points.
 
     Parameters
     ----------
@@ -913,7 +965,7 @@ def plot_distribution_groups(
     labels
         Group labels aligned with ``groups``.
     kind
-        ``"box"`` or ``"violin"``.
+        ``"box"``, ``"violin"``, or ``"points"`` for the individual points alone.
     show_points
         Overlay jittered individual points on top of the box or violin.
     jitter
@@ -923,7 +975,7 @@ def plot_distribution_groups(
     point_alpha
         Opacity of the overlaid individual points.
     point_size
-        Size of the overlaid individual points.
+        Size of the overlaid individual points, drawn without an edge.
     showmeans
         Whether to show the mean marker inside each box or violin.
     title
@@ -969,10 +1021,12 @@ def plot_distribution_groups(
         ax.violinplot(values, positions=positions, showmeans=showmeans)
         ax.set_xticks(positions)
         ax.set_xticklabels([str(label) for label in labels])
+    elif kind == "points":
+        ax.set_xticks(positions, [str(label) for label in labels])
     else:
-        raise ValueError("kind must be 'box' or 'violin'.")
+        raise ValueError("kind must be 'box', 'violin' or 'points'.")
 
-    if show_points:
+    if show_points or kind == "points":
         for position, group in zip(positions, values, strict=False):
             if len(group) == 0:
                 continue
@@ -982,8 +1036,10 @@ def plot_distribution_groups(
                 group,
                 alpha=point_alpha,
                 color=point_color,
-                zorder=3,
+                # Above the boxes; alone, below any summary drawn afterwards.
+                zorder=1 if kind == "points" else 3,
                 s=point_size,
+                linewidths=0,
             )
 
     finalize_axes(
@@ -1153,7 +1209,7 @@ def plot_scatter2d(
     else:
         fig = ax.get_figure()
 
-    _draw_references(ax, reference_x, reference_y, reference_style)
+    plot_references(ax, reference_x, reference_y, style=reference_style)
 
     if labels is None:
         scatter_kwargs = {"s": s, "alpha": alpha}

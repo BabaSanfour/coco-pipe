@@ -15,6 +15,7 @@ from .base import (
     plot_interval_bars,
     plot_line,
     plot_paired_points,
+    plot_references,
     plot_roi_sensors,
     plot_scatter2d,
     plot_scatter3d,
@@ -70,6 +71,13 @@ from .dim_reduction import (
 from .dim_reduction import (
     plot_feature_importance as plot_reduction_feature_importance,
 )
+from .surface import (
+    CORTICAL_VIEWS,
+    color_regions,
+    load_cortical_surfaces,
+    plot_cortical_maps,
+    plot_cortical_view,
+)
 from .theme import (
     DIVERGING,
     QUALITATIVE,
@@ -88,6 +96,7 @@ from .topo import (
 )
 
 __all__ = [
+    "CORTICAL_VIEWS",
     "DIVERGING",
     "QUALITATIVE",
     "QUALITATIVE_COLORBLIND",
@@ -95,16 +104,20 @@ __all__ = [
     "accuracy_color_limits",
     "centered_color_limits",
     "coco_theme",
+    "color_regions",
     "feature_names_are_channels",
     "figure_size",
     "info_from_montage",
     "interactive",
+    "load_cortical_surfaces",
     "panel_letter",
     "plot_bar",
     "plot_calibration_curve",
     "plot_component_loadings",
     "plot_confusion_matrix",
     "plot_coranking_matrix",
+    "plot_cortical_maps",
+    "plot_cortical_view",
     "plot_decoding_scores",
     "plot_decoding_topomap",
     "plot_distribution_groups",
@@ -135,6 +148,7 @@ __all__ = [
     "plot_pr_curve",
     "plot_probability_diagnostics",
     "plot_reduction_feature_importance",
+    "plot_references",
     "plot_regression_diagnostics",
     "plot_roc_curve",
     "plot_roi_sensors",

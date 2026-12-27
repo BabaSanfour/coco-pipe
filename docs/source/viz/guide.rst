@@ -155,7 +155,7 @@ For interactive Plotly figures, use ``fig.write_html(...)`` /
 Plotting Primitives (Base)
 ==========================
 
-The :mod:`coco_pipe.viz.base` module exposes 12 generic plotting primitives.
+The :mod:`coco_pipe.viz.base` module exposes generic plotting primitives.
 Every domain plot in ``viz.decoding`` and ``viz.dim_reduction`` ultimately calls
 one of them. They are also available directly for custom figures that don't
 fit one of the higher-level templates.
@@ -185,24 +185,28 @@ All primitives share a consistent contract:
      - Scatter of point estimates with x/y error bars and optional reference lines.
    * - ``plot_interval_bars``
      - Horizontal bars below the curves that mark intervals of the x axis, such as significant clusters.
+   * - ``plot_references``
+     - Vertical and horizontal reference lines and a shaded x interval, for any axes.
    * - ``plot_paired_points``
      - One value per unit in two conditions, joined by lines, with means, intervals and a comparison bracket.
    * - ``panel_letter``
      - Bold letter outside the top-left corner of a panel.
    * - ``plot_distribution_groups``
-     - Grouped box or violin with overlaid jittered points.
+     - Grouped box or violin with overlaid jittered points, or the points alone.
    * - ``plot_scatter2d``
      - 2D scatter with categorical or continuous color encoding, optional error bars and reference lines.
    * - ``plot_scatter3d``
      - 3D scatter with categorical or continuous color encoding.
    * - ``plot_heatmap``
-     - 2D matrix heatmap with diverging-around-center support, optional cell annotations, colorbar.
+     - 2D matrix heatmap with diverging-around-center support, optional cell annotations, colorbar, a continuous x axis and outlined intervals.
    * - ``plot_hexbin``
      - 2D hexagonal density binning.
    * - ``plot_streamfield``
      - Stream plot from a gridded ``(U, V)`` velocity field.
    * - ``plot_topomap``
      - Sensor-level topographic map (MNE-backed).
+   * - ``plot_cortical_maps``
+     - One value per cortical region on both hemispheres, one row of four views per map (:mod:`coco_pipe.viz.surface`).
 
 Each primitive accepts a permissive input type (Series, mapping, sequence,
 DataFrame, ndarray as appropriate) and coerces internally so callers don't
