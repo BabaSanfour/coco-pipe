@@ -614,6 +614,7 @@ class DataContainer:
         covariates: list[str] | None = None,
         random_state: int = 42,
         groups: str | list[str] | None = None,
+        pair_coord: str | None = None,
         **kwargs,
     ) -> "DataContainer":
         """
@@ -652,6 +653,8 @@ class DataContainer:
             ``["subject", "condition"]``: units are sampled whole, with every row,
             instead of rows one by one. The target and covariates must be constant
             within a unit.
+        pair_coord : str, optional
+            Coordinate name for integer pair ids across target classes per stratum.
         **kwargs : dict
             Additional arguments passed to internal logic:
 
@@ -680,6 +683,9 @@ class DataContainer:
         ...     subset = container.balance(strategy="undersample", random_state=seed)
         ...     # process subset...
         """
+        if pair_coord is not None and (strategy.lower() != "undersample" or not groups):
+            raise ValueError("pair_coord requires strategy='undersample' and groups.")
+
         # 1. Construct temporary DataFrame for Metadata
         data_dict = {}
 
@@ -706,9 +712,9 @@ class DataContainer:
         units = None
         if groups is not None:
             names = [groups] if isinstance(groups, str) else list(groups)
-            units = pd.factorize(
+            units, unit_keys = pd.factorize(
                 pd.MultiIndex.from_arrays([np.asarray(self.coords[n]) for n in names])
-            )[0]
+            )
             if df_meta.groupby(units).nunique(dropna=False).gt(1).any(axis=None):
                 raise ValueError(
                     "The target and covariates must be constant within each group."
@@ -733,6 +739,7 @@ class DataContainer:
         rng = np.random.default_rng(random_state)
 
         indices_val = None
+        strata_s = None
 
         # 1. Simple Case (No Covariates)
         if not covariates:
@@ -812,11 +819,24 @@ class DataContainer:
         # indices is a pandas Index (Int64 or similar). Convert to values for safe
         # numpy indexing; a sampled unit brings all of its rows.
         if units is not None:
-            return self.isel(
-                obs=np.concatenate(
-                    [np.flatnonzero(units == u) for u in indices_val.values]
-                )
-            )
+            rows = [np.flatnonzero(units == u) for u in indices_val.values]
+            out = self.isel(obs=np.concatenate(rows))
+            if pair_coord is None:
+                return out
+            ordered = sorted(indices_val, key=lambda u: tuple(map(str, unit_keys[u])))
+            kept = df_meta.loc[ordered]
+            stratum = np.zeros(len(kept)) if strata_s is None else strata_s.loc[ordered]
+            pair_rng = np.random.default_rng(random_state)
+            pair = pd.Series(0, index=kept.index, dtype=int)
+            start = 0
+            for _, cell in kept.groupby(stratum, observed=True):
+                for k, (_, members) in enumerate(cell.groupby(target)):
+                    idx = members.index
+                    order = idx if k == 0 else idx[pair_rng.permutation(len(idx))]
+                    pair.loc[order] = np.arange(start, start + len(order))
+                start += len(members)
+            ids = np.repeat(pair.loc[indices_val].to_numpy(), [len(r) for r in rows])
+            return DataContainer(out.data.assign_coords({pair_coord: ("obs", ids)}))
         return self.isel(obs=indices_val.values)
 
     def subsample(
