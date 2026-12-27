@@ -1,7 +1,8 @@
 import numpy as np
 import pytest
-from sklearn.metrics import average_precision_score
+from sklearn.metrics import average_precision_score, roc_auc_score
 
+from coco_pipe.decoding import ranked_auc
 from coco_pipe.decoding._metrics import (
     METRIC_REGISTRY,
     _pr_auc_score,
@@ -99,3 +100,19 @@ def test_specificity_standalone():
     y_pred = np.array([0, 1, 1, 1])
     # Specificity = TN / (TN + FP) = 1 / (1 + 1) = 0.5
     assert _specificity_score(y_true, y_pred) == 0.5
+
+
+def test_ranked_auc_matches_sklearn_with_ties_and_nans():
+    scores = np.array(
+        [[0.1, 0.4, 0.4, 0.9, 0.2, np.nan], [0.8, 0.8, 0.3, 0.1, 0.5, 0.5]]
+    )
+    labels = np.array([[0, 1, 0, 1, 0, 1], [1, 0, 1, 0, 1, 1]])
+    got = ranked_auc(scores, labels)
+    for i, s in enumerate(scores):
+        ok = np.isfinite(s)
+        for j, y in enumerate(labels):
+            assert np.isclose(got[i, j], roc_auc_score(y[ok], s[ok]))
+    assert np.isclose(ranked_auc(scores[0], labels[0]), got[0, 0])
+    assert np.allclose(ranked_auc(scores, labels[0]), got[:, 0])
+    assert np.allclose(ranked_auc(scores[0], labels), got[0, :])
+    assert np.isnan(ranked_auc(np.array([np.nan, 0.5]), np.array([1, 0])))

@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.stats import rankdata
 from sklearn.metrics import (
     accuracy_score,
     auc,
@@ -186,6 +187,20 @@ def _pr_auc_score(y_true, probas_pred) -> float:
     # where recall is in descending order; auc() handles this.
     precision, recall, _ = precision_recall_curve(y_true, probas_pred)
     return float(auc(recall, precision))
+
+
+def ranked_auc(scores: np.ndarray, labels: np.ndarray) -> np.ndarray:
+    """Tie-averaged ROC-AUC for 1D/2D score and binary label rows; omits NaNs."""
+    arr, lab = np.asarray(scores, float), np.asarray(labels, float)
+    ranks = rankdata(np.atleast_2d(arr), axis=-1, nan_policy="omit")
+    y_t = np.atleast_2d(lab).T
+    finite = np.isfinite(ranks)
+    n1, n0 = finite @ y_t, finite @ (1.0 - y_t)
+    denom = n1 * n0
+    num = np.where(finite, ranks, 0.0) @ y_t - n1 * (n1 + 1.0) / 2.0
+    out = np.where(denom > 0, num / np.maximum(denom, 1.0), np.nan)
+    out = out[0] if arr.ndim == 1 else out
+    return out[..., 0] if lab.ndim == 1 else out
 
 
 METRIC_REGISTRY: dict[str, MetricSpec] = {

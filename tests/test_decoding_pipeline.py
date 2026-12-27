@@ -23,6 +23,7 @@ from coco_pipe.decoding import (
     load_sweep_records,
     read_sweep,
     run_decoding_unit,
+    unit_predictions,
 )
 from coco_pipe.decoding.pipeline import allocate_inner_jobs, allocate_outer_inner
 from coco_pipe.io import read_json, write_json
@@ -644,3 +645,14 @@ def test_unit_predictions_averages_windows_and_keeps_columns(tmp_path):
     by_unit, uid = sweep.predictions().groupby("Subject", sort=False), out["Subject"]
     assert len(out) == 10 and list(out["Group"]) == list(by_unit["Group"].first()[uid])
     np.testing.assert_allclose(out["y_proba_1"], by_unit["y_proba_1"].mean()[uid])
+    pd.testing.assert_frame_equal(
+        unit_predictions(sweep.predictions(), unit="Subject", keep=("Group",)), out
+    )
+    bare = sweep.predictions().drop(columns=["fit", "Model"])
+    for dropped in (bare, sweep.predictions().drop(columns=["fit"])):
+        with pytest.raises(KeyError):
+            unit_predictions(dropped, unit="Subject", keep=("Group",))
+    pd.testing.assert_frame_equal(
+        unit_predictions(bare, unit="Subject", by=(), keep=("Group",)),
+        out.drop(columns=["fit", "Model"]),
+    )

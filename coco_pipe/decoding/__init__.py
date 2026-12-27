@@ -9,7 +9,7 @@ electrophysiological and behavioral data.
 from coco_pipe.utils import permute_labels_within_strata
 
 from ._diagnostics import proba_columns
-from ._metrics import get_scorer
+from ._metrics import get_scorer, ranked_auc
 from ._specs import SignalMetadata
 from ._splitters import get_cv_splitter
 from .configs import (
@@ -55,6 +55,7 @@ from .pipeline import (
     load_sweep_records,
     read_sweep,
     run_decoding_unit,
+    unit_predictions,
     write_run_summary,
 )
 from .registry import (
@@ -134,6 +135,7 @@ __all__ = [
     "prepare_target",
     "proba_columns",
     "rank_average",
+    "ranked_auc",
     "read_sweep",
     "redact_sensitive",
     # Model Discovery & Metadata
@@ -146,6 +148,7 @@ __all__ = [
     "safe_group_n_splits",
     "stack_oof_predictions",
     "stamp_primary_metric",
+    "unit_predictions",
     "write_run_status",
     "write_run_summary",
 ]
