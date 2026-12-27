@@ -117,6 +117,7 @@ __all__ = [
     "load_sweep_records",
     "read_sweep",
     "run_decoding_unit",
+    "unit_predictions",
     "write_run_summary",
 ]
 
@@ -889,14 +890,24 @@ class Sweep:
 
         Keeps ``keep`` columns (first value); fits without predictions are absent.
         """
-        preds = self.predictions(rows)
-        if preds.empty:
-            return preds
-        time = [c for c in TEMPORAL_COLUMNS if c in preds and preds[c].notna().any()]
-        keys = ["fit", "Model", unit, "y_true", *time]
-        probs = proba_columns(preds.columns)
-        how = dict.fromkeys(keep, "first") | dict.fromkeys(probs, "mean")
-        return preds.groupby(keys, sort=False, dropna=False).agg(how).reset_index()
+        return unit_predictions(self.predictions(rows), unit=unit, keep=keep)
+
+
+def unit_predictions(
+    predictions: pd.DataFrame,
+    *,
+    unit: str = "inference_unit",
+    keep: Sequence[str] = (),
+) -> pd.DataFrame:
+    """One row per unit and label with mean ``y_proba_*``; keeps ``keep`` (first)."""
+    if predictions.empty:
+        return predictions
+    cols = predictions.columns
+    by = [c for c in ("fit", "Model") if c in cols]
+    time = [c for c in TEMPORAL_COLUMNS if c in cols and predictions[c].notna().any()]
+    keys = [*by, unit, "y_true", *time]
+    how = dict.fromkeys(keep, "first") | dict.fromkeys(proba_columns(cols), "mean")
+    return predictions.groupby(keys, sort=False, dropna=False).agg(how).reset_index()
 
 
 def read_sweep(output_root: str | Path) -> Sweep:

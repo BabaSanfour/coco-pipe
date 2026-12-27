@@ -1,0 +1,1 @@
+Export `unit_predictions` and `ranked_auc` from `coco_pipe.decoding` to average predictions per unit from any predictions table and compute tie-averaged, NaN-aware vectorized ROC-AUC across score and label rows.
