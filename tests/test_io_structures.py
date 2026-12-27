@@ -812,6 +812,21 @@ def test_balance_keeps_covariate_mix():
         single.balance(target="y", covariates=["cov"], strategy="undersample")
     balanced = single.balance(target="y", covariates=["cov"], strategy="oversample")
     assert np.bincount(balanced.y).tolist() == [2, 2]
+    units = DataContainer(
+        np.zeros((16, 1)),
+        dims=("obs", "f"),
+        coords={"sex": np.repeat(["M", "F"], 8), "s": np.repeat(range(8), 2)},
+        y=np.repeat([0, 0, 0, 1, 0, 0, 1, 1], 2),
+    )
+    kw = {"covariates": ["sex"], "groups": "s", "random_state": 0}
+    plain, paired = units.balance(**kw), units.balance(**kw, pair_coord="p")
+    np.testing.assert_array_equal(paired.coords["s"], plain.coords["s"])
+    tbl = paired.obs_table(include_y=True)
+    assert tbl.groupby("s")["p"].nunique().eq(1).all()
+    by_p = tbl.drop_duplicates("s").groupby("p")
+    assert by_p["y"].apply(set).eq({0, 1}).all() and by_p["sex"].nunique().eq(1).all()
+    with pytest.raises(ValueError, match="pair_coord requires"):
+        units.balance(strategy="oversample", groups="s", pair_coord="p")
 
 
 def test_balance_errors():
