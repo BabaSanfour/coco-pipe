@@ -897,13 +897,18 @@ def unit_predictions(
     predictions: pd.DataFrame,
     *,
     unit: str = "inference_unit",
+    by: Sequence[str] = ("fit", "Model"),
     keep: Sequence[str] = (),
 ) -> pd.DataFrame:
-    """One row per unit and label with mean ``y_proba_*``; keeps ``keep`` (first)."""
+    """One row per ``by``, ``unit`` and label with mean ``y_proba_*``.
+
+    Averages over every column that is not in ``by``, ``unit``, the label or a
+    time column. Keeps ``keep`` columns (first value); pass ``by=()`` for a
+    single-fit table without ``fit`` or ``Model``.
+    """
     if predictions.empty:
         return predictions
     cols = predictions.columns
-    by = [c for c in ("fit", "Model") if c in cols]
     time = [c for c in TEMPORAL_COLUMNS if c in cols and predictions[c].notna().any()]
     keys = [*by, unit, "y_true", *time]
     how = dict.fromkeys(keep, "first") | dict.fromkeys(proba_columns(cols), "mean")

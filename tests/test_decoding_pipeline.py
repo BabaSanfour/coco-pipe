@@ -648,3 +648,11 @@ def test_unit_predictions_averages_windows_and_keeps_columns(tmp_path):
     pd.testing.assert_frame_equal(
         unit_predictions(sweep.predictions(), unit="Subject", keep=("Group",)), out
     )
+    bare = sweep.predictions().drop(columns=["fit", "Model"])
+    for dropped in (bare, sweep.predictions().drop(columns=["fit"])):
+        with pytest.raises(KeyError):
+            unit_predictions(dropped, unit="Subject", keep=("Group",))
+    pd.testing.assert_frame_equal(
+        unit_predictions(bare, unit="Subject", by=(), keep=("Group",)),
+        out.drop(columns=["fit", "Model"]),
+    )
