@@ -330,11 +330,14 @@ directly for custom artifacts:
 
 .. code-block:: python
 
-   from coco_pipe.io import save_object, load_object, write_json, read_json, save_npz
+   from coco_pipe.io import (
+       save_object, load_object, write_json, write_table, read_json, save_npz
+   )
 
    save_object(obj, "artifact.pkl")
    obj = load_object("artifact.pkl")
    write_json("meta.json", metadata)
+   write_table(df, "results.parquet")
 
 ---
 

@@ -2,7 +2,7 @@
 
 Single home for the byte-level IO shared across coco-pipe:
 
-* tabular reads (CSV / parquet) — :func:`read_table`
+* tabular read / write (CSV / parquet) — :func:`read_table`, :func:`write_table`
 * JSON read / write — :func:`read_json`, :func:`write_json`
 * joblib object persistence — :func:`save_object`, :func:`load_object`
 * atomic NPZ writes — :func:`save_npz`
@@ -107,6 +107,28 @@ def write_json(
             tmp.write_text(text, encoding="utf-8")
     else:
         path.write_text(text, encoding="utf-8")
+    return path
+
+
+def write_table(df: pd.DataFrame, path: Path | str) -> Path:
+    """Write ``df`` to a ``.csv`` or ``.parquet`` file, creating parent directories.
+
+    The table is written without its index to a temporary sibling and moved
+    into place with :func:`os.replace`, so readers never observe a partially
+    written file.
+    """
+    path = Path(path)
+    suffix = path.suffix.lower()
+    if suffix not in (".csv", ".parquet"):
+        raise ValueError(
+            f"Unsupported table format '{path.suffix}'. Expected .csv or .parquet."
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with atomic_path(path) as tmp:
+        if suffix == ".parquet":
+            df.to_parquet(tmp, index=False)
+        else:
+            df.to_csv(tmp, index=False)
     return path
 
 

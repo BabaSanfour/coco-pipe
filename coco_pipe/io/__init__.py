@@ -16,6 +16,7 @@ from ._serialization import (
     save_npz,
     save_object,
     write_json,
+    write_table,
 )
 from .config import (
     BIDSConfig,
@@ -111,6 +112,7 @@ __all__ = [
     "save_object",
     "split_unit_sensor",
     "write_json",
+    "write_table",
 ]
 
 _LAZY_DATASET_EXPORTS = ["BIDSDataset", "TabularDataset"]

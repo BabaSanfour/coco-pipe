@@ -12,6 +12,7 @@ from coco_pipe.io import (
     save_npz,
     save_object,
     write_json,
+    write_table,
 )
 
 
@@ -83,10 +84,22 @@ def test_read_table(tmp_path):
     csv.write_text("subject,feature,Unnamed: 2,empty\nsub-1,1.5,,\n", encoding="utf-8")
     assert read_table(csv).columns.tolist() == ["subject", "feature"]
 
-    parquet = tmp_path / "features.parquet"
-    expected = pd.DataFrame({"subject": ["sub-1"], "feature": [1.5]})
-    expected.to_parquet(parquet, index=False)
-    pd.testing.assert_frame_equal(read_table(parquet), expected)
+    df = pd.DataFrame(
+        {"subject": ["sub-1"], "feature": [1.5]},
+        index=pd.Index(["r1"], name="row"),
+    )
+    expected = df.reset_index(drop=True)
+    out = tmp_path / "out"
+    for name in ("features.csv", "features.parquet"):
+        path = out / name
+        assert write_table(df, path) == path
+        pd.testing.assert_frame_equal(read_table(path), expected)
+    assert sorted(p.name for p in out.iterdir()) == ["features.csv", "features.parquet"]
+
+    bad = tmp_path / "missing" / "features.tsv"
+    with pytest.raises(ValueError, match=r"Expected \.csv or \.parquet"):
+        write_table(df, bad)
+    assert not bad.parent.exists()
 
     (tmp_path / "features.tsv").touch()
     with pytest.raises(ValueError, match=r"Expected \.csv or \.parquet"):
