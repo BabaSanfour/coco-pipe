@@ -2,7 +2,7 @@
 
 Single home for the byte-level IO shared across coco-pipe:
 
-* tabular reads (CSV / parquet) — :func:`read_table`
+* tabular read / write (CSV / TSV / parquet) — :func:`read_table`, :func:`write_table`
 * JSON read / write — :func:`read_json`, :func:`write_json`
 * joblib object persistence — :func:`save_object`, :func:`load_object`
 * atomic NPZ writes — :func:`save_npz`
@@ -108,6 +108,53 @@ def write_json(
     else:
         path.write_text(text, encoding="utf-8")
     return path
+
+
+_TABLE_SEPS: dict[str, str | None] = {
+    ".parquet": None,
+    ".csv": ",",
+    ".tsv": "\t",
+}
+
+
+def write_table(df: pd.DataFrame, path: Path | str) -> Path:
+    """Atomically write ``df`` to ``.parquet``, ``.csv``, or ``.tsv``.
+
+    Creates parent directories as needed and writes to a temporary sibling
+    before moving it into place with :func:`os.replace`.
+
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Table to write.
+    path : Path or str
+        Destination path ending in ``.parquet``, ``.csv``, or ``.tsv``.
+
+    Returns
+    -------
+    Path
+        Destination path with ``~`` expanded.
+
+    Raises
+    ------
+    ValueError
+        If the file extension is unsupported.
+    """
+    destination = Path(path).expanduser()
+    suffix = destination.suffix.lower()
+    if suffix not in _TABLE_SEPS:
+        raise ValueError(
+            f"Unsupported table format '{destination.suffix}'. "
+            "Expected .parquet, .csv, or .tsv."
+        )
+    sep = _TABLE_SEPS[suffix]
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with atomic_path(destination) as tmp:
+        if sep is None:
+            df.to_parquet(tmp, index=False)
+        else:
+            df.to_csv(tmp, sep=sep, index=False)
+    return destination
 
 
 @contextmanager

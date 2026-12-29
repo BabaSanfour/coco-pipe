@@ -12,6 +12,7 @@ from coco_pipe.io import (
     save_npz,
     save_object,
     write_json,
+    write_table,
 )
 
 
@@ -91,3 +92,23 @@ def test_read_table(tmp_path):
     (tmp_path / "features.tsv").touch()
     with pytest.raises(ValueError, match=r"Expected \.csv or \.parquet"):
         read_table(tmp_path / "features.tsv")
+
+
+def test_write_table(tmp_path):
+    df = pd.DataFrame({"subject": ["sub-1", "sub-2"], "value": [1.5, 2.5]})
+    for name, reader in (
+        ("sub/table.parquet", pd.read_parquet),
+        ("sub/table.csv", pd.read_csv),
+        ("sub/table.tsv", lambda p: pd.read_csv(p, sep="\t")),
+    ):
+        path = tmp_path / name
+        assert write_table(df, path) == path
+        assert write_table(df, str(path)) == path
+        pd.testing.assert_frame_equal(reader(path), df)
+    assert sorted(p.name for p in (tmp_path / "sub").iterdir()) == [
+        "table.csv",
+        "table.parquet",
+        "table.tsv",
+    ]
+    with pytest.raises(ValueError, match=r"Expected \.parquet, \.csv, or \.tsv"):
+        write_table(df, tmp_path / "table.txt")
