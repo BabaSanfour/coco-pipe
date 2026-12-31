@@ -844,7 +844,7 @@ def plot_interval_bars(
     for row, (pairs, color) in enumerate(zip(intervals, colors, strict=True)):
         y = low + (0.04 + 0.035 * row) * (high - low)
         for start, end in pairs:
-            ax.plot([start, end], [y, y], color=color, linewidth=1.8)
+            ax.plot([start, end], [y, y], color=color, lw=1.8, solid_capstyle="butt")
     return ax.get_figure(), ax
 
 
