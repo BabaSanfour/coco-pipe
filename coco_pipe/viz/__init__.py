@@ -5,6 +5,7 @@ from ._utils import info_from_montage
 from .base import (
     accuracy_color_limits,
     centered_color_limits,
+    key_row,
     panel_letter,
     plot_bar,
     plot_distribution_groups,
@@ -109,6 +110,7 @@ __all__ = [
     "figure_size",
     "info_from_montage",
     "interactive",
+    "key_row",
     "load_cortical_surfaces",
     "panel_letter",
     "plot_bar",

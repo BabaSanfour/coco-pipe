@@ -1031,8 +1031,10 @@ def _style_box(
     view: tuple[float, float] | None,
     box_aspect: tuple[float, float, float] | None,
     zoom: float,
+    wall_color: str | None,
+    axis_pads: tuple[float, float, float] | None,
 ) -> None:
-    """Set the camera, the box and the horizontal plane of a 3D axes."""
+    """Set the camera, the box, its walls and the horizontal plane of a 3D axes."""
     if view is not None:
         ax.view_init(*view)
     if plt.rcParams["xtick.major.size"] == 0:
@@ -1048,6 +1050,19 @@ def _style_box(
             x, y, np.full(x.shape, plane_z), color="0.6", alpha=0.055, linewidth=0
         )
         ax.set(xlim=limits[0], ylim=limits[1])
+    axes = (ax.xaxis, ax.yaxis, ax.zaxis)
+    if axis_pads is not None:
+        for axis, pad in zip(axes, axis_pads, strict=True):
+            axis.labelpad = pad
+    if wall_color is not None:
+        for axis in axes:
+            axis.set_pane_color(wall_color)
+        ax.set_proj_type("ortho")
+        ax.computed_zorder = False
+        ax.grid(False)
+        ax.tick_params(pad=-2)
+        for artist in ax.get_children():
+            artist.set_clip_on(False)
 
 
 def plot_trajectory(
@@ -1079,6 +1094,8 @@ def plot_trajectory(
     view: tuple[float, float] | None = None,
     box_aspect: tuple[float, float, float] | None = None,
     zoom: float = 1.0,
+    wall_color: str | None = None,
+    axis_pads: tuple[float, float, float] | None = None,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Plot prepared trajectory tensors of shape ``trajectory x time x dim``.
 
@@ -1141,6 +1158,12 @@ def plot_trajectory(
         Relative lengths of the three axes of the box (3D only).
     zoom : float, default=1
         Size of the box within the axes, used with ``box_aspect``.
+    wall_color : str, optional
+        Draw a plain box with walls of this color (3D only): no grid and no
+        perspective, numbers close to the axes, paths drawn over the plane and
+        not cut at the edge of the axes.
+    axis_pads : tuple[float, float, float], optional
+        Distance in points from each axis to its label (3D only).
 
     See Also
     --------
@@ -1337,7 +1360,7 @@ def plot_trajectory(
                 if dimensions == 3 and hasattr(ax, "zaxis"):
                     ax.zaxis.label.set_size(labelsize)
         if dimensions == 3:
-            _style_box(ax, plane_z, view, box_aspect, zoom)
+            _style_box(ax, plane_z, view, box_aspect, zoom, wall_color, axis_pads)
         if showlegend and labels is not None:
             handles, legend_labels = ax.get_legend_handles_labels()
             if handles:

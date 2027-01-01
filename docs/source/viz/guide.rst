@@ -189,6 +189,8 @@ All primitives share a consistent contract:
      - Vertical and horizontal reference lines and a shaded x interval, for any axes.
    * - ``plot_paired_points``
      - One value per unit in two conditions, joined by lines, with means, intervals and a comparison bracket.
+   * - ``key_row``
+     - Key of a figure in one row, from line and marker styles.
    * - ``panel_letter``
      - Bold letter outside the top-left corner of a panel.
    * - ``plot_distribution_groups``

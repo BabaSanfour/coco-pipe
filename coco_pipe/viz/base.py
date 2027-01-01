@@ -9,6 +9,8 @@ import numpy as np
 import pandas as pd
 from matplotlib.collections import LineCollection
 from matplotlib.colors import Normalize, TwoSlopeNorm
+from matplotlib.legend import Legend
+from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 from matplotlib.text import Text
 from matplotlib.transforms import ScaledTranslation, blended_transform_factory
@@ -172,6 +174,36 @@ def plot_references(
     for position in np.atleast_1d([] if y is None else y):
         ax.axhline(position, **{**lines, **(y_style or {})})
     return ax.get_figure(), ax
+
+
+def key_row(
+    fig: plt.Figure,
+    entries: Mapping[str, Mapping[str, Any]],
+    *,
+    loc: str = "outside upper center",
+    **legend_kws: Any,
+) -> Legend:
+    """Draw the key of a figure in one row, from line and marker styles.
+
+    Parameters
+    ----------
+    fig
+        Figure to draw into.
+    entries
+        Label of each entry to its Matplotlib line style, for example
+        ``{"Fast": {"color": "red"}, "Press": {"marker": "D", "linestyle": ""}}``.
+    loc
+        Matplotlib legend location.
+    **legend_kws
+        Passed to ``Figure.legend``, for example ``columnspacing``.
+
+    Returns
+    -------
+    matplotlib.legend.Legend
+        The key.
+    """
+    handles = [Line2D([], [], label=label, **line) for label, line in entries.items()]
+    return fig.legend(handles=handles, loc=loc, ncols=len(handles), **legend_kws)
 
 
 def panel_letter(
