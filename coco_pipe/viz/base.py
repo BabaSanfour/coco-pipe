@@ -107,6 +107,27 @@ def _plot_alpha_encoded_line(
         ax.plot([], [], color=base_color, linewidth=linewidth, label=label)
 
 
+def _plot_index_markers(
+    ax: plt.Axes,
+    points: np.ndarray,
+    markers: Mapping[str, int],
+    color: Any,
+    markersize: float | None,
+) -> None:
+    """Draw each marker, edged in white, at its index of ``points`` (point x dim)."""
+    for marker, index in markers.items():
+        ax.plot(
+            *points[index][:, None],
+            marker=marker,
+            markersize=markersize,
+            color=color,
+            markeredgecolor="white",
+            markeredgewidth=0.4,
+            linestyle="none",
+            zorder=5,
+        )
+
+
 def plot_references(
     ax: plt.Axes,
     x: float | Sequence[float] | None = None,
@@ -559,6 +580,7 @@ def plot_line(
     label: str | None = None,
     color: Any | None = None,
     marker: str | None = None,
+    markers: Mapping[str, int] | None = None,
     markersize: float | None = None,
     linestyle: str | None = None,
     linewidth: float | None = 2.0,
@@ -597,7 +619,10 @@ def plot_line(
     color
         Line and band color.
     marker
-        Matplotlib marker string.
+        Matplotlib marker string, drawn at every point.
+    markers
+        Matplotlib marker to the index of the single point where it is drawn, such
+        as an event.
     markersize
         Marker size in points. ``None`` keeps the Matplotlib default.
     linestyle
@@ -673,7 +698,14 @@ def plot_line(
         y_style=reference_y_style,
         span_style=span_style,
     )
-    ax.plot(x_arr, y_arr, **line_kwargs)
+    (line,) = ax.plot(x_arr, y_arr, **line_kwargs)
+    _plot_index_markers(
+        ax,
+        np.column_stack([x_arr, y_arr]),
+        markers or {},
+        line.get_color(),
+        markersize,
+    )
 
     if yerr is not None:
         err = yerr.values if isinstance(yerr, pd.Series) else np.asarray(yerr)

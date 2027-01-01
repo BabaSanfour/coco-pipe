@@ -38,6 +38,7 @@ from ._utils import (
 from .base import (
     _colored_line_collection,
     _plot_alpha_encoded_line,
+    _plot_index_markers,
     plot_bar,
     plot_heatmap,
     plot_hexbin,
@@ -1292,18 +1293,11 @@ def plot_trajectory(
                     label=line_label,
                 )
 
-            for marker, index in markers.items():
-                point = traj[np.broadcast_to(index, n_trajectories)[idx]]
-                ax.plot(
-                    *point[:, None],
-                    marker=marker,
-                    markersize=markersize,
-                    color=line_color,
-                    markeredgecolor="white",
-                    markeredgewidth=0.4,
-                    linestyle="none",
-                    zorder=5,
-                )
+            at = {
+                marker: np.broadcast_to(index, n_trajectories)[idx]
+                for marker, index in markers.items()
+            }
+            _plot_index_markers(ax, traj, at, line_color, markersize)
 
         if xlim is not None:
             ax.set_xlim(*xlim)
