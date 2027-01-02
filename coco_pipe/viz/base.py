@@ -8,9 +8,14 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.collections import LineCollection
-from matplotlib.colors import TwoSlopeNorm
+from matplotlib.colors import Normalize, TwoSlopeNorm
+from matplotlib.legend import Legend
+from matplotlib.lines import Line2D
+from matplotlib.patches import Rectangle
+from matplotlib.text import Text
+from matplotlib.transforms import ScaledTranslation, blended_transform_factory
 
-from ._utils import _coerce_series, coerce_sensor_layout, finalize_axes
+from ._utils import _coerce_series, coerce_sensor_layout, finalize_axes, get_figure
 from .theme import DIVERGING, QUALITATIVE, SEQUENTIAL, coco_theme, figure_size
 
 
@@ -104,6 +109,154 @@ def _plot_alpha_encoded_line(
         ax.plot([], [], color=base_color, linewidth=linewidth, label=label)
 
 
+def _plot_index_markers(
+    ax: plt.Axes,
+    points: np.ndarray,
+    markers: Mapping[str, int],
+    color: Any,
+    markersize: float | None,
+) -> None:
+    """Draw each marker, edged in white, at its index of ``points`` (point x dim)."""
+    for marker, index in markers.items():
+        ax.plot(
+            *points[index][:, None],
+            marker=marker,
+            markersize=markersize,
+            color=color,
+            markeredgecolor="white",
+            markeredgewidth=0.4,
+            linestyle="none",
+            zorder=5,
+        )
+
+
+def plot_references(
+    ax: plt.Axes,
+    x: float | Sequence[float] | None = None,
+    y: float | Sequence[float] | None = None,
+    span_x: tuple[float, float] | None = None,
+    style: Mapping[str, Any] | None = None,
+    y_style: Mapping[str, Any] | None = None,
+    span_style: Mapping[str, Any] | None = None,
+) -> tuple[plt.Figure, plt.Axes]:
+    """Draw reference lines, such as events or zero, and a shaded x interval.
+
+    Parameters
+    ----------
+    ax
+        Axes to draw into.
+    x
+        Position, or positions, of the vertical lines.
+    y
+        Position, or positions, of the horizontal lines.
+    span_x
+        Shade this ``(start, end)`` interval of the x axis.
+    style
+        Style overrides of the lines, dashed gray by default.
+    y_style
+        Further overrides for the horizontal lines only.
+    span_style
+        Style overrides of the shaded interval, light gray by default.
+
+    Returns
+    -------
+    tuple[matplotlib.figure.Figure, matplotlib.axes.Axes]
+        The figure and axes drawn into.
+    """
+    if span_x is not None:
+        ax.axvspan(
+            *span_x,
+            **{"color": "0.9", "linewidth": 0, "zorder": 0, **(span_style or {})},
+        )
+    lines = {"color": "0.5", "linestyle": "--", "linewidth": 1, **(style or {})}
+    for position in np.atleast_1d([] if x is None else x):
+        ax.axvline(position, **lines)
+    for position in np.atleast_1d([] if y is None else y):
+        ax.axhline(position, **{**lines, **(y_style or {})})
+    return ax.get_figure(), ax
+
+
+def key_row(
+    fig: plt.Figure,
+    entries: Mapping[str, Mapping[str, Any]],
+    *,
+    loc: str = "outside upper center",
+    **legend_kws: Any,
+) -> Legend:
+    """Draw the key of a figure in one row, from line and marker styles.
+
+    Parameters
+    ----------
+    fig
+        Figure to draw into.
+    entries
+        Label of each entry to its Matplotlib line style, for example
+        ``{"Fast": {"color": "red"}, "Press": {"marker": "D", "linestyle": ""}}``.
+    loc
+        Matplotlib legend location.
+    **legend_kws
+        Passed to ``Figure.legend``, for example ``columnspacing``.
+
+    Returns
+    -------
+    matplotlib.legend.Legend
+        The key.
+    """
+    handles = [Line2D([], [], label=label, **line) for label, line in entries.items()]
+    return fig.legend(handles=handles, loc=loc, ncols=len(handles), **legend_kws)
+
+
+def panel_letter(
+    ax: plt.Axes,
+    letter: str,
+    *,
+    offset: tuple[float, float] = (-26.0, 3.0),
+    level_with: plt.Axes | None = None,
+    at_figure_edge: bool = False,
+) -> Text:
+    """Write the bold letter of a panel outside the top-left corner of its axes.
+
+    The letter takes the theme's title size. It does not move the axes, and a figure
+    saved with a tight bounding box keeps it.
+
+    Parameters
+    ----------
+    ax
+        Axes of the panel.
+    letter
+        Text of the letter, for example ``"a"``.
+    offset
+        Distance in points from the corner to the bottom left of the letter,
+        rightward and upward.
+    level_with
+        Axes whose top sets the height, to align the letters of a row. ``None``
+        uses ``ax``.
+    at_figure_edge
+        Start from the left edge of the figure (or subfigure) instead of the axes.
+
+    Returns
+    -------
+    matplotlib.text.Text
+        The letter.
+    """
+    fig = ax.figure
+    corner = blended_transform_factory(
+        fig.transSubfigure if at_figure_edge else ax.transAxes,
+        (level_with or ax).transAxes,
+    )
+    shift = ScaledTranslation(offset[0] / 72, offset[1] / 72, fig.dpi_scale_trans)
+    return fig.text(
+        0.0,
+        1.0,
+        letter,
+        transform=corner + shift,
+        fontsize=plt.rcParams["axes.titlesize"],
+        fontweight="bold",
+        ha="left",
+        va="bottom",
+    )
+
+
 def plot_bar(
     scores: pd.Series | Mapping[str, float] | Sequence[float],
     errors: pd.Series | Mapping[str, float] | Sequence[float] | None = None,
@@ -121,7 +274,6 @@ def plot_bar(
     ylabel: str | None = None,
     figsize: tuple[float, float] | None = None,
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Plot a ranked bar chart with optional error bars.
 
@@ -269,11 +421,14 @@ def plot_heatmap(
     matrix: pd.DataFrame | Sequence[Sequence[float]] | np.ndarray,
     x_labels: Sequence[Any] | None = None,
     y_labels: Sequence[Any] | None = None,
+    x_range: tuple[float, float] | None = None,
+    row_intervals: Sequence[Sequence[tuple[float, float]]] | None = None,
     cmap: str = SEQUENTIAL,
     center: float | None = None,
     minimum_half_range: float = 0.0,
     vmin: float | None = None,
     vmax: float | None = None,
+    norm: Normalize | None = None,
     aspect: str = "auto",
     origin: str | None = None,
     colorbar: bool = True,
@@ -287,7 +442,6 @@ def plot_heatmap(
     xtick_ha: str = "right",
     figsize: tuple[float, float] | None = None,
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Plot a 2D numeric matrix as a heatmap.
 
@@ -299,6 +453,12 @@ def plot_heatmap(
         Column tick labels. Overrides DataFrame column names.
     y_labels
         Row tick labels. Overrides DataFrame index.
+    x_range
+        ``(start, end)`` of a continuous x axis, such as time, that the columns
+        sample evenly. The axis then has numeric ticks instead of column labels.
+    row_intervals
+        One entry per row: the ``(start, end)`` pairs of the x axis to outline, such
+        as significant clusters, possibly none.
     cmap
         Colormap name.
     center
@@ -311,6 +471,9 @@ def plot_heatmap(
         Explicit colormap lower bound.
     vmax
         Explicit colormap upper bound.
+    norm
+        Matplotlib color normalization (e.g. ``LogNorm``). Replaces ``center``,
+        ``vmin`` and ``vmax``, which cannot be combined with it.
     aspect
         Passed directly to ``imshow``.
     origin
@@ -352,6 +515,11 @@ def plot_heatmap(
     if values.ndim != 2:
         raise ValueError("matrix must be 2D.")
 
+    if norm is not None and any(v is not None for v in (center, vmin, vmax)):
+        raise ValueError("norm cannot be combined with center, vmin or vmax.")
+    if x_range is not None:
+        x_labels = None
+
     if ax is None:
         fig, ax = plt.subplots(
             figsize=figsize or figure_size(columns=2, aspect_ratio=5 / 7),
@@ -360,10 +528,16 @@ def plot_heatmap(
     else:
         fig = ax.get_figure()
 
-    kwargs: dict[str, Any] = {"cmap": cmap, "aspect": aspect}
+    # No interpolation: it would blend the colors of neighboring cells.
+    kwargs: dict[str, Any] = {"cmap": cmap, "aspect": aspect, "interpolation": "none"}
     if origin is not None:
         kwargs["origin"] = origin
-    if center is not None:
+    if x_range is not None:
+        rows = (-0.5, values.shape[0] - 0.5)
+        kwargs["extent"] = (*x_range, *(rows if origin == "lower" else rows[::-1]))
+    if norm is not None:
+        kwargs["norm"] = norm
+    elif center is not None:
         finite_values = values[np.isfinite(values)]
         if finite_values.size:
             if vmin is None and vmax is None:
@@ -403,6 +577,10 @@ def plot_heatmap(
         ax.set_yticks(np.arange(values.shape[0]))
         ax.set_yticklabels([str(value) for value in y_labels])
 
+    for row_idx, pairs in enumerate(row_intervals or ()):
+        for start, end in pairs:
+            ax.add_patch(Rectangle((start, row_idx - 0.5), end - start, 1, fill=False))
+
     if annotate:
         for row_idx in range(values.shape[0]):
             for col_idx in range(values.shape[1]):
@@ -434,17 +612,24 @@ def plot_line(
     label: str | None = None,
     color: Any | None = None,
     marker: str | None = None,
+    markers: Mapping[str, int] | None = None,
+    markersize: float | None = None,
     linestyle: str | None = None,
-    linewidth: float = 2.0,
+    linewidth: float | None = 2.0,
     alpha: float = 1.0,
     band_alpha: float = 0.15,
+    reference_x: float | None = None,
+    reference_y: float | None = None,
+    reference_style: Mapping[str, Any] | None = None,
+    reference_y_style: Mapping[str, Any] | None = None,
+    span_x: tuple[float, float] | None = None,
+    span_style: Mapping[str, Any] | None = None,
     title: str | None = None,
     xlabel: str | None = None,
     ylabel: str | None = None,
     legend: bool = False,
     figsize: tuple[float, float] | None = None,
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Plot a 2D line with optional uncertainty band or error bars.
 
@@ -455,8 +640,9 @@ def plot_line(
     y
         Vertical axis values aligned with ``x``.
     yerr
-        Optional symmetric error magnitudes. Rendered as a shaded band or
-        error bars depending on ``error_style``.
+        Optional error magnitudes, one per point, or a ``(2, n)`` array with the
+        magnitudes below and above the line. Rendered as a shaded band or error
+        bars depending on ``error_style``.
     error_style
         ``"band"`` for a filled ``fill_between`` region, ``"bar"`` for
         ``errorbar`` caps.
@@ -465,15 +651,33 @@ def plot_line(
     color
         Line and band color.
     marker
-        Matplotlib marker string.
+        Matplotlib marker string, drawn at every point.
+    markers
+        Matplotlib marker to the index of the single point where it is drawn, such
+        as an event.
+    markersize
+        Marker size in points. ``None`` keeps the Matplotlib default.
     linestyle
         Matplotlib linestyle string.
     linewidth
-        Line width in points.
+        Line width in points. ``None`` takes the theme's line width.
     alpha
         Line opacity.
     band_alpha
         Opacity of the uncertainty band when ``error_style="band"``.
+    reference_x
+        Draw a vertical dashed reference line at this x value, such as an event.
+    reference_y
+        Draw a horizontal dashed reference line at this y value, such as zero.
+    reference_style
+        Optional style overrides for the reference lines.
+    reference_y_style
+        Further overrides for the horizontal line only.
+    span_x
+        Shade this ``(start, end)`` interval of the x axis behind the line, such as
+        an averaging window.
+    span_style
+        Optional style overrides for the shaded interval.
     title
         Optional axes title.
     xlabel
@@ -509,6 +713,7 @@ def plot_line(
         "label": label,
         "color": color,
         "marker": marker,
+        "markersize": markersize,
         "linestyle": linestyle,
         "linewidth": linewidth,
         "alpha": alpha,
@@ -516,13 +721,35 @@ def plot_line(
     line_kwargs = {
         key: value for key, value in line_kwargs.items() if value is not None
     }
-    ax.plot(x_arr, y_arr, **line_kwargs)
+    plot_references(
+        ax,
+        reference_x,
+        reference_y,
+        span_x,
+        style={"zorder": 0.5, **(reference_style or {})},
+        y_style=reference_y_style,
+        span_style=span_style,
+    )
+    (line,) = ax.plot(x_arr, y_arr, **line_kwargs)
+    _plot_index_markers(
+        ax,
+        np.column_stack([x_arr, y_arr]),
+        markers or {},
+        line.get_color(),
+        markersize,
+    )
 
     if yerr is not None:
         err = yerr.values if isinstance(yerr, pd.Series) else np.asarray(yerr)
         if error_style == "band":
+            below, above = err if err.ndim == 2 else (err, err)
             ax.fill_between(
-                x_arr, y_arr - err, y_arr + err, alpha=band_alpha, color=color
+                x_arr,
+                y_arr - below,
+                y_arr + above,
+                alpha=band_alpha,
+                color=color,
+                linewidth=0,
             )
         elif error_style == "bar":
             ax.errorbar(x_arr, y_arr, yerr=err, fmt="none", color=color, alpha=alpha)
@@ -540,6 +767,8 @@ def plot_error_points(
     yerr: Any | None = None,
     labels: Sequence[Any] | None = None,
     marker: str = "o",
+    markersize: float | None = None,
+    markerfacecolor: Any | None = None,
     color: Any | None = None,
     label: str | None = None,
     capsize: float = 3.0,
@@ -554,7 +783,6 @@ def plot_error_points(
     legend: bool = False,
     figsize: tuple[float, float] | None = None,
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Plot point estimates with optional x/y error bars and references.
 
@@ -572,6 +800,11 @@ def plot_error_points(
         Tick labels placed at each ``x`` position.
     marker
         Matplotlib marker string.
+    markersize
+        Marker size in points. ``None`` takes the theme's marker size.
+    markerfacecolor
+        Marker fill, for example ``"white"`` for open markers. ``None`` keeps the
+        point color.
     color
         Point and error bar color.
     label
@@ -619,13 +852,7 @@ def plot_error_points(
     else:
         fig = ax.get_figure()
 
-    ref_kwargs = {"color": "0.5", "linestyle": "--", "linewidth": 1}
-    if reference_style:
-        ref_kwargs.update(reference_style)
-    if reference_x is not None:
-        ax.axvline(reference_x, **ref_kwargs)
-    if reference_y is not None:
-        ax.axhline(reference_y, **ref_kwargs)
+    plot_references(ax, reference_x, reference_y, style=reference_style)
 
     ax.errorbar(
         x_arr,
@@ -636,6 +863,8 @@ def plot_error_points(
         color=color,
         label=label,
         capsize=capsize,
+        markersize=markersize,
+        **({} if markerfacecolor is None else {"markerfacecolor": markerfacecolor}),
     )
     if labels is not None:
         ax.set_xticks(x_arr)
@@ -650,6 +879,243 @@ def plot_error_points(
         legend=legend,
         xtick_ha=xtick_ha if labels is not None else None,
     )
+    return fig, ax
+
+
+def plot_interval_bars(
+    intervals: Sequence[np.ndarray | Sequence[tuple[float, float]]],
+    colors: Sequence[Any],
+    ax: plt.Axes,
+) -> tuple[plt.Figure, plt.Axes]:
+    """Mark intervals of the x axis, such as significant clusters, below the curves.
+
+    The bars keep their height in the axes when the y axis changes, so they can be drawn
+    before other curves or on a shared y axis.
+
+    Parameters
+    ----------
+    intervals
+        One entry per row of bars: its ``(start, end)`` pairs, possibly none. The
+        first row is the lowest, and an empty row keeps its place.
+    colors
+        One color per row.
+    ax
+        Axes of the curves.
+
+    Returns
+    -------
+    tuple[matplotlib.figure.Figure, matplotlib.axes.Axes]
+        The figure and axes drawn into.
+    """
+    line = {"lw": 1.8, "solid_capstyle": "butt", "transform": ax.get_xaxis_transform()}
+    for row, (pairs, color) in enumerate(zip(intervals, colors, strict=True)):
+        for pair in pairs:
+            ax.plot(pair, [0.04 + 0.035 * row] * 2, color=color, **line)
+    return ax.get_figure(), ax
+
+
+def plot_curves(
+    table: pd.DataFrame,
+    x: str,
+    y: str,
+    lines: Mapping[Any, Mapping[str, Any]],
+    *,
+    by: str,
+    bounds: tuple[str, str] | None = None,
+    intervals: Mapping[Any, np.ndarray | Sequence[tuple[float, float]]] | None = None,
+    interval_colors: Mapping[Any, Any] | None = None,
+    reference_x: float | None = None,
+    reference_y: float | None = None,
+    reference_style: Mapping[str, Any] | None = None,
+    reference_y_style: Mapping[str, Any] | None = None,
+    ax: plt.Axes | None = None,
+    **line_kws: Any,
+) -> tuple[plt.Figure, plt.Axes]:
+    """Plot one curve per condition of a long table, with bands and interval bars.
+
+    Parameters
+    ----------
+    table
+        One row per condition and x value.
+    x, y
+        Columns of the horizontal and vertical values.
+    lines
+        Value of ``by`` to the :func:`plot_line` options of its curve, in drawing order,
+        for example ``{"Fast": {"color": "red"}, "Slow": {"linestyle": "--"}}``.
+    by
+        Column of the conditions.
+    bounds
+        Columns of the lower and upper end of the band. ``None`` draws no band.
+    intervals
+        Name of each row of bars to its ``(start, end)`` pairs on the x axis, such as
+        significant clusters, from the lowest row up.
+    interval_colors
+        Color of each row of bars. By default, the color of the curve with that name.
+    reference_x, reference_y
+        Position of a vertical and of a horizontal reference line.
+    reference_style
+        Style overrides of the reference lines.
+    reference_y_style
+        Further overrides for the horizontal line only.
+    ax
+        Existing Matplotlib axes to draw into.
+    **line_kws
+        Options of :func:`plot_line` shared by all curves.
+
+    Returns
+    -------
+    tuple[matplotlib.figure.Figure, matplotlib.axes.Axes]
+        The figure and axes drawn into.
+    """
+    fig, ax = get_figure(ax, None, figure_size(columns=1))
+    plot_references(
+        ax, reference_x, reference_y, style=reference_style, y_style=reference_y_style
+    )
+    for name, line in lines.items():
+        rows = table.loc[table[by].eq(name)].sort_values(x)
+        errors = None
+        if bounds is not None:
+            low, high = (rows[column] for column in bounds)
+            # An interval of zero width can miss its mean by a rounding error.
+            errors = np.stack([rows[y] - low, high - rows[y]]).round(12)
+        plot_line(rows[x], rows[y], errors, ax=ax, **{**line_kws, **line})
+    if intervals:
+        colors = interval_colors or {k: line["color"] for k, line in lines.items()}
+        plot_interval_bars(
+            list(intervals.values()), [colors[name] for name in intervals], ax
+        )
+    return fig, ax
+
+
+def split_axes(
+    ax: plt.Axes,
+    windows: Mapping[str, tuple[float, float]],
+    *,
+    gap: float = 0.02,
+) -> list[plt.Axes]:
+    """Replace axes of a grid by one part per window of the x axis, sharing the y axis.
+
+    It shows one curve around two events, for example. Widths follow the lengths of the
+    windows.
+
+    Parameters
+    ----------
+    ax
+        Axes made by ``subplots`` or ``add_subplot``. They are removed.
+    windows
+        x label of each part to its ``(start, end)``, from left to right.
+    gap
+        Space between two parts, as a fraction of their mean width.
+
+    Returns
+    -------
+    list[matplotlib.axes.Axes]
+        The parts, from left to right. Only the first has a y axis.
+    """
+    spans = [end - start for start, end in windows.values()]
+    grid = ax.get_subplotspec().subgridspec(
+        1, len(spans), width_ratios=spans, wspace=gap
+    )
+    fig = ax.figure
+    ax.remove()
+    parts: list[plt.Axes] = []
+    for cell, (label, limits) in zip(grid, windows.items(), strict=True):
+        part = fig.add_subplot(cell, sharey=parts[0] if parts else None)
+        part.set(xlim=limits, xlabel=label)
+        if parts:
+            part.spines["left"].set_visible(False)
+            part.tick_params(axis="y", left=False, labelleft=False)
+        parts.append(part)
+    return parts
+
+
+def plot_paired_points(
+    first: Sequence[float] | np.ndarray,
+    second: Sequence[float] | np.ndarray,
+    labels: tuple[str, str],
+    *,
+    summaries: Sequence[tuple[float, float, float]],
+    marks: tuple[str, str] | None = None,
+    comparison: str | None = None,
+    color: Any = "0.4",
+    summary_color: Any = "black",
+    ylabel: str | None = None,
+    figsize: tuple[float, float] | None = None,
+    ax: plt.Axes | None = None,
+) -> tuple[plt.Figure, plt.Axes]:
+    """Plot one value per unit in two conditions, a line joining each unit's pair.
+
+    The mean of each condition and its interval stand beside the points.
+
+    Parameters
+    ----------
+    first, second
+        Values of the two conditions, in the same order of units (for example
+        subjects).
+    labels
+        Names of the two conditions, used as tick labels.
+    summaries
+        Mean and interval limits, ``(mean, low, high)``, of each condition.
+    marks
+        Text above each interval, such as a significance marker.
+    comparison
+        Text above a bracket that joins the two conditions, such as the marker of
+        the paired test. ``None`` draws no bracket.
+    color
+        Color of the points and of the lines between them.
+    summary_color
+        Color of the means, their intervals and the bracket.
+    ylabel
+        Optional y-axis label.
+    figsize
+        Figure size used when creating new axes.
+    ax
+        Existing Matplotlib axes to draw into.
+
+    Returns
+    -------
+    tuple[matplotlib.figure.Figure, matplotlib.axes.Axes]
+        The created or reused figure and axes.
+    """
+    pairs = np.stack([np.asarray(first, float), np.asarray(second, float)])
+    fig, ax = get_figure(ax, figsize, figure_size(columns=1))
+    ax.plot(
+        [0, 1],
+        pairs,
+        color=color,
+        linewidth=0.4,
+        alpha=0.6,
+        marker="o",
+        markersize=2.2,
+        markeredgewidth=0,
+    )
+    for position, (mean, low, high) in zip((-0.3, 1.3), summaries, strict=True):
+        plot_error_points(
+            [position],
+            [mean],
+            yerr=[[mean - low], [high - mean]],
+            color=summary_color,
+            capsize=0,
+            ax=ax,
+        )
+    above = {"textcoords": "offset points", "ha": "center", "va": "bottom"}
+    if marks is not None:
+        for position, (_, _, high), mark in zip(
+            (-0.3, 1.3), summaries, marks, strict=True
+        ):
+            ax.annotate(mark, (position, high), xytext=(0, 2), **above)
+    if comparison is not None:
+        low, high = ax.get_ylim()
+        span = high - low
+        top = high + 0.08 * span
+        foot = top - 0.03 * span
+        ax.plot(
+            [0, 0, 1, 1], [foot, top, top, foot], color=summary_color, linewidth=0.6
+        )
+        ax.annotate(comparison, (0.5, top), xytext=(0, 1), **above)
+        ax.set_ylim(low, top + 0.15 * span)
+    ax.set(xlim=(-0.6, 1.6), xticks=[0, 1], xticklabels=labels)
+    finalize_axes(ax, ylabel=ylabel)
     return fig, ax
 
 
@@ -670,9 +1136,8 @@ def plot_distribution_groups(
     xtick_ha: str = "right",
     figsize: tuple[float, float] | None = None,
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
-    """Plot grouped scalar distributions as box or violin plots.
+    """Plot grouped scalar distributions as box plots, violin plots or points.
 
     Parameters
     ----------
@@ -681,7 +1146,7 @@ def plot_distribution_groups(
     labels
         Group labels aligned with ``groups``.
     kind
-        ``"box"`` or ``"violin"``.
+        ``"box"``, ``"violin"``, or ``"points"`` for the individual points alone.
     show_points
         Overlay jittered individual points on top of the box or violin.
     jitter
@@ -691,7 +1156,7 @@ def plot_distribution_groups(
     point_alpha
         Opacity of the overlaid individual points.
     point_size
-        Size of the overlaid individual points.
+        Size of the overlaid individual points, drawn without an edge.
     showmeans
         Whether to show the mean marker inside each box or violin.
     title
@@ -737,10 +1202,12 @@ def plot_distribution_groups(
         ax.violinplot(values, positions=positions, showmeans=showmeans)
         ax.set_xticks(positions)
         ax.set_xticklabels([str(label) for label in labels])
+    elif kind == "points":
+        ax.set_xticks(positions, [str(label) for label in labels])
     else:
-        raise ValueError("kind must be 'box' or 'violin'.")
+        raise ValueError("kind must be 'box', 'violin' or 'points'.")
 
-    if show_points:
+    if show_points or kind == "points":
         for position, group in zip(positions, values, strict=False):
             if len(group) == 0:
                 continue
@@ -750,8 +1217,10 @@ def plot_distribution_groups(
                 group,
                 alpha=point_alpha,
                 color=point_color,
-                zorder=3,
+                # Above the boxes; alone, below any summary drawn afterwards.
+                zorder=1 if kind == "points" else 3,
                 s=point_size,
+                linewidths=0,
             )
 
     finalize_axes(
@@ -774,7 +1243,6 @@ def plot_histogram(
     ylabel: str | None = "Count",
     figsize: tuple[float, float] | None = None,
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Plot a histogram of a 1D array of scalar values.
 
@@ -849,7 +1317,6 @@ def plot_scatter2d(
     legend_title: str | None = None,
     figsize: tuple[float, float] = (5, 5),
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Scatter plot with optional class coloring.
 
@@ -923,13 +1390,7 @@ def plot_scatter2d(
     else:
         fig = ax.get_figure()
 
-    ref_kwargs = {"color": "0.5", "linestyle": "--", "linewidth": 1}
-    if reference_style:
-        ref_kwargs.update(reference_style)
-    if reference_x is not None:
-        ax.axvline(reference_x, **ref_kwargs)
-    if reference_y is not None:
-        ax.axhline(reference_y, **ref_kwargs)
+    plot_references(ax, reference_x, reference_y, style=reference_style)
 
     if labels is None:
         scatter_kwargs = {"s": s, "alpha": alpha}
@@ -999,7 +1460,6 @@ def plot_scatter3d(
     legend_title: str | None = None,
     figsize: tuple[float, float] = (5, 5),
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
     """3D scatter plot with optional class coloring.
 
@@ -1127,7 +1587,6 @@ def plot_hexbin(
     legend: bool = False,
     figsize: tuple[float, float] = (5, 5),
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Hexbin density plot for paired numeric values.
 
@@ -1226,7 +1685,6 @@ def plot_streamfield(
     ylabel: str | None = None,
     figsize: tuple[float, float] = (5, 5),
     ax: plt.Axes | None = None,
-    **_: Any,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Plot a 2D stream field from gridded vector components.
 
@@ -1331,7 +1789,6 @@ def plot_topomap(
     cbar_label: str | None = None,
     figsize: tuple[float, float] = (5, 5),
     ax: plt.Axes | None = None,
-    **_: object,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Plot a topographic map for sensor values using MNE.
 

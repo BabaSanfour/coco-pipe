@@ -358,7 +358,7 @@ def test_plot_distribution_groups_exceptions():
     with pytest.raises(ValueError, match="at least one finite value"):
         plot_distribution_groups([[np.nan]], ["a"])
 
-    with pytest.raises(ValueError, match="kind must be 'box' or 'violin'"):
+    with pytest.raises(ValueError, match="kind must be 'box', 'violin' or 'points'"):
         plot_distribution_groups([[1]], ["a"], kind="invalid")
 
     # empty group skipping

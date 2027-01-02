@@ -38,6 +38,7 @@ from ._utils import (
 from .base import (
     _colored_line_collection,
     _plot_alpha_encoded_line,
+    _plot_index_markers,
     plot_bar,
     plot_heatmap,
     plot_hexbin,
@@ -1024,22 +1025,64 @@ def plot_trajectory_metric_series(
         return fig, ax
 
 
+def _style_box(
+    ax: plt.Axes,
+    plane_z: float | None,
+    view: tuple[float, float] | None,
+    box_aspect: tuple[float, float, float] | None,
+    zoom: float,
+    wall_color: str | None,
+    axis_pads: tuple[float, float, float] | None,
+) -> None:
+    """Set the camera, the box, its walls and the horizontal plane of a 3D axes."""
+    if view is not None:
+        ax.view_init(*view)
+    if plt.rcParams["xtick.major.size"] == 0:
+        # Matplotlib draws 3D tick marks whatever the tick size of the theme.
+        for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+            axis._axinfo["tick"].update(inward_factor=0, outward_factor=0)
+    if box_aspect is not None:
+        ax.set_box_aspect(box_aspect, zoom=zoom)
+    if plane_z is not None:
+        limits = ax.get_xlim(), ax.get_ylim()
+        x, y = np.meshgrid(*limits)
+        ax.plot_surface(
+            x, y, np.full(x.shape, plane_z), color="0.6", alpha=0.055, linewidth=0
+        )
+        ax.set(xlim=limits[0], ylim=limits[1])
+    axes = (ax.xaxis, ax.yaxis, ax.zaxis)
+    if axis_pads is not None:
+        for axis, pad in zip(axes, axis_pads, strict=True):
+            axis.labelpad = pad
+    if wall_color is not None:
+        for axis in axes:
+            axis.set_pane_color(wall_color)
+        ax.set_proj_type("ortho")
+        ax.computed_zorder = False
+        ax.grid(False)
+        ax.tick_params(pad=-2)
+        for artist in ax.get_children():
+            artist.set_clip_on(False)
+
+
 def plot_trajectory(
     X: np.ndarray,
     times: np.ndarray | None = None,
     values: np.ndarray | None = None,
     labels: np.ndarray | None = None,
     color_map: dict[str, str] | None = None,
-    linestyle_map: dict[str, str] | None = None,
+    linestyle_map: dict[str, Any] | None = None,
     smooth_window: int = 1,
     downsample: int = 1,
     speed_mode: Literal["linecollection", "alpha"] = "linecollection",
     add_start_end_markers: bool = False,
     show_markers: bool = True,
+    markers: Mapping[str, int | Sequence[int]] | None = None,
+    markersize: float = 6.0,
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
     linewidth: float = 2.5,
-    title: str = "Trajectory Plot",
+    title: str | None = "Trajectory Plot",
     dimensions: int = 2,
     figsize: tuple[float, float] | None = (10, 8),
     ax: plt.Axes | None = None,
@@ -1047,6 +1090,12 @@ def plot_trajectory(
     axis_labels: list[str] | None = None,
     axes_kws: dict | None = None,
     showlegend: bool = True,
+    plane_z: float | None = None,
+    view: tuple[float, float] | None = None,
+    box_aspect: tuple[float, float, float] | None = None,
+    zoom: float = 1.0,
+    wall_color: str | None = None,
+    axis_pads: tuple[float, float, float] | None = None,
 ) -> tuple[plt.Figure, plt.Axes]:
     """Plot prepared trajectory tensors of shape ``trajectory x time x dim``.
 
@@ -1064,7 +1113,7 @@ def plot_trajectory(
     color_map : dict[str, str], optional
         Optional mapping of label to hex color string.
     linestyle_map : dict[str, str], optional
-        Optional mapping of label to Matplotlib linestyle string.
+        Optional mapping of label to Matplotlib linestyle.
     smooth_window : int, default=1
         Moving-average window applied before plotting.
     downsample : int, default=1
@@ -1078,7 +1127,13 @@ def plot_trajectory(
         trajectory instead of a marker on every point.
     show_markers : bool, default=True
         If True, draws markers at each sampled time point unless
-        ``add_start_end_markers`` is True.
+        ``add_start_end_markers`` is True or ``markers`` is given.
+    markers : mapping of str to int or sequence of int, optional
+        Matplotlib marker to the time index where it is drawn, such as an event:
+        one index for all trajectories, or one per trajectory. Indices count the
+        plotted points, after ``downsample``.
+    markersize : float, default=6
+        Size in points of ``markers``.
     xlim, ylim : tuple[float, float], optional
         Fixed axis limits.  Auto-scaled when ``None``.
     linewidth : float, default=2.5
@@ -1095,6 +1150,20 @@ def plot_trajectory(
         Additional kwargs passed to ``ax.set()``.
     showlegend : bool, default=True
         Whether to draw the legend.
+    plane_z : float, optional
+        Draw a light horizontal plane at this height (3D only).
+    view : tuple[float, float], optional
+        Elevation and azimuth of the camera in degrees (3D only).
+    box_aspect : tuple[float, float, float], optional
+        Relative lengths of the three axes of the box (3D only).
+    zoom : float, default=1
+        Size of the box within the axes, used with ``box_aspect``.
+    wall_color : str, optional
+        Draw a plain box with walls of this color (3D only): no grid and no
+        perspective, numbers close to the axes, paths drawn over the plane and
+        not cut at the edge of the axes.
+    axis_pads : tuple[float, float, float], optional
+        Distance in points from each axis to its label (3D only).
 
     See Also
     --------
@@ -1124,6 +1193,10 @@ def plot_trajectory(
     )
     n_trajectories = trajectories.shape[0]
     cmap = cmap or SEQUENTIAL
+    markers = dict(markers or {})
+    if add_start_end_markers:
+        markers = {"o": 0, "X": -1, **markers}
+    point_marker = "o" if show_markers and not markers else None
 
     with coco_theme():
         fig, ax = get_figure(
@@ -1225,7 +1298,7 @@ def plot_trajectory(
                 ax.plot(
                     traj[:, 0],
                     traj[:, 1],
-                    marker="o" if show_markers and not add_start_end_markers else None,
+                    marker=point_marker,
                     linewidth=linewidth,
                     color=line_color,
                     linestyle=line_style,
@@ -1236,25 +1309,18 @@ def plot_trajectory(
                     traj[:, 0],
                     traj[:, 1],
                     traj[:, 2],
-                    marker="o" if show_markers and not add_start_end_markers else None,
+                    marker=point_marker,
                     linewidth=linewidth,
                     color=line_color,
                     linestyle=line_style,
                     label=line_label,
                 )
 
-            if add_start_end_markers and dimensions == 2:
-                ax.scatter(
-                    traj[0, 0], traj[0, 1], color=line_color, s=35, marker="o", zorder=5
-                )
-                ax.scatter(
-                    traj[-1, 0],
-                    traj[-1, 1],
-                    color=line_color,
-                    s=55,
-                    marker="X",
-                    zorder=5,
-                )
+            at = {
+                marker: np.broadcast_to(index, n_trajectories)[idx]
+                for marker, index in markers.items()
+            }
+            _plot_index_markers(ax, traj, at, line_color, markersize)
 
         if xlim is not None:
             ax.set_xlim(*xlim)
@@ -1293,6 +1359,8 @@ def plot_trajectory(
                 ax.yaxis.label.set_size(labelsize)
                 if dimensions == 3 and hasattr(ax, "zaxis"):
                     ax.zaxis.label.set_size(labelsize)
+        if dimensions == 3:
+            _style_box(ax, plane_z, view, box_aspect, zoom, wall_color, axis_pads)
         if showlegend and labels is not None:
             handles, legend_labels = ax.get_legend_handles_labels()
             if handles:
