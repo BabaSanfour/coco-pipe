@@ -45,7 +45,7 @@ def load_cortical_surfaces(
     subject: str = "fsaverage",
     parcellation: str = "HCPMMP1",
     surface: str = "inflated",
-    spacing: str = "oct6",
+    spacing: str = "ico6",
 ) -> CorticalSurfaces:
     """Load the left and right meshes of ``subject`` and the region of each vertex.
 

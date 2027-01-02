@@ -889,6 +889,9 @@ def plot_interval_bars(
 ) -> tuple[plt.Figure, plt.Axes]:
     """Mark intervals of the x axis, such as significant clusters, below the curves.
 
+    The bars keep their height in the axes when the y axis changes, so they can be drawn
+    before other curves or on a shared y axis.
+
     Parameters
     ----------
     intervals
@@ -897,19 +900,133 @@ def plot_interval_bars(
     colors
         One color per row.
     ax
-        Axes that already hold the curves.
+        Axes of the curves.
 
     Returns
     -------
     tuple[matplotlib.figure.Figure, matplotlib.axes.Axes]
         The figure and axes drawn into.
     """
-    low, high = ax.get_ylim()
+    line = {"lw": 1.8, "solid_capstyle": "butt", "transform": ax.get_xaxis_transform()}
     for row, (pairs, color) in enumerate(zip(intervals, colors, strict=True)):
-        y = low + (0.04 + 0.035 * row) * (high - low)
-        for start, end in pairs:
-            ax.plot([start, end], [y, y], color=color, lw=1.8, solid_capstyle="butt")
+        for pair in pairs:
+            ax.plot(pair, [0.04 + 0.035 * row] * 2, color=color, **line)
     return ax.get_figure(), ax
+
+
+def plot_curves(
+    table: pd.DataFrame,
+    x: str,
+    y: str,
+    lines: Mapping[Any, Mapping[str, Any]],
+    *,
+    by: str,
+    bounds: tuple[str, str] | None = None,
+    intervals: Mapping[Any, np.ndarray | Sequence[tuple[float, float]]] | None = None,
+    interval_colors: Mapping[Any, Any] | None = None,
+    reference_x: float | None = None,
+    reference_y: float | None = None,
+    reference_style: Mapping[str, Any] | None = None,
+    reference_y_style: Mapping[str, Any] | None = None,
+    ax: plt.Axes | None = None,
+    **line_kws: Any,
+) -> tuple[plt.Figure, plt.Axes]:
+    """Plot one curve per condition of a long table, with bands and interval bars.
+
+    Parameters
+    ----------
+    table
+        One row per condition and x value.
+    x, y
+        Columns of the horizontal and vertical values.
+    lines
+        Value of ``by`` to the :func:`plot_line` options of its curve, in drawing order,
+        for example ``{"Fast": {"color": "red"}, "Slow": {"linestyle": "--"}}``.
+    by
+        Column of the conditions.
+    bounds
+        Columns of the lower and upper end of the band. ``None`` draws no band.
+    intervals
+        Name of each row of bars to its ``(start, end)`` pairs on the x axis, such as
+        significant clusters, from the lowest row up.
+    interval_colors
+        Color of each row of bars. By default, the color of the curve with that name.
+    reference_x, reference_y
+        Position of a vertical and of a horizontal reference line.
+    reference_style
+        Style overrides of the reference lines.
+    reference_y_style
+        Further overrides for the horizontal line only.
+    ax
+        Existing Matplotlib axes to draw into.
+    **line_kws
+        Options of :func:`plot_line` shared by all curves.
+
+    Returns
+    -------
+    tuple[matplotlib.figure.Figure, matplotlib.axes.Axes]
+        The figure and axes drawn into.
+    """
+    fig, ax = get_figure(ax, None, figure_size(columns=1))
+    plot_references(
+        ax, reference_x, reference_y, style=reference_style, y_style=reference_y_style
+    )
+    for name, line in lines.items():
+        rows = table.loc[table[by].eq(name)].sort_values(x)
+        errors = None
+        if bounds is not None:
+            low, high = (rows[column] for column in bounds)
+            # An interval of zero width can miss its mean by a rounding error.
+            errors = np.stack([rows[y] - low, high - rows[y]]).round(12)
+        plot_line(rows[x], rows[y], errors, ax=ax, **{**line_kws, **line})
+    if intervals:
+        colors = interval_colors or {k: line["color"] for k, line in lines.items()}
+        plot_interval_bars(
+            list(intervals.values()), [colors[name] for name in intervals], ax
+        )
+    return fig, ax
+
+
+def split_axes(
+    ax: plt.Axes,
+    windows: Mapping[str, tuple[float, float]],
+    *,
+    gap: float = 0.02,
+) -> list[plt.Axes]:
+    """Replace axes of a grid by one part per window of the x axis, sharing the y axis.
+
+    It shows one curve around two events, for example. Widths follow the lengths of the
+    windows.
+
+    Parameters
+    ----------
+    ax
+        Axes made by ``subplots`` or ``add_subplot``. They are removed.
+    windows
+        x label of each part to its ``(start, end)``, from left to right.
+    gap
+        Space between two parts, as a fraction of their mean width.
+
+    Returns
+    -------
+    list[matplotlib.axes.Axes]
+        The parts, from left to right. Only the first has a y axis.
+    """
+    spans = [end - start for start, end in windows.values()]
+    grid = ax.get_subplotspec().subgridspec(
+        1, len(spans), width_ratios=spans, wspace=gap
+    )
+    fig = ax.figure
+    ax.remove()
+    parts: list[plt.Axes] = []
+    for cell, (label, limits) in zip(grid, windows.items(), strict=True):
+        part = fig.add_subplot(cell, sharey=parts[0] if parts else None)
+        part.set(xlim=limits, xlabel=label)
+        if parts:
+            part.spines["left"].set_visible(False)
+            part.tick_params(axis="y", left=False, labelleft=False)
+        parts.append(part)
+    return parts
 
 
 def plot_paired_points(

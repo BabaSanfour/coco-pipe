@@ -8,6 +8,7 @@ from .base import (
     key_row,
     panel_letter,
     plot_bar,
+    plot_curves,
     plot_distribution_groups,
     plot_error_points,
     plot_heatmap,
@@ -23,6 +24,7 @@ from .base import (
     plot_streamfield,
     plot_timecourses,
     plot_topomap,
+    split_axes,
 )
 from .decoding import (
     plot_calibration_curve,
@@ -120,6 +122,7 @@ __all__ = [
     "plot_coranking_matrix",
     "plot_cortical_maps",
     "plot_cortical_view",
+    "plot_curves",
     "plot_decoding_scores",
     "plot_decoding_topomap",
     "plot_distribution_groups",
@@ -177,5 +180,6 @@ __all__ = [
     "plot_trajectory_separation",
     "save_figure",
     "set_coco_theme",
+    "split_axes",
     "standard_montage_channels",
 ]

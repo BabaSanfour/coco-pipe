@@ -181,6 +181,10 @@ All primitives share a consistent contract:
      - Ranked bars with optional error bars, sorting, ``top_n``, horizontal/vertical layout, colormap-by-value.
    * - ``plot_line``
      - 2D line with optional error band or bars, reference lines and a shaded x interval.
+   * - ``plot_curves``
+     - One curve per condition of a long table, with bands, reference lines and interval bars.
+   * - ``split_axes``
+     - Axes replaced by one part per window of the x axis, such as the times around two events.
    * - ``plot_error_points``
      - Scatter of point estimates with x/y error bars and optional reference lines.
    * - ``plot_interval_bars``
